@@ -1,4 +1,4 @@
-// The runtime under every compiled program. The compiler reads this file: each
+// The runtime under each compiled program. The compiler reads this file: each
 // function here can be called from a program, without the cljpd_ prefix.
 
 #ifndef CLJPD_H

@@ -15,7 +15,7 @@ to pdui what ClojureDart is to Flutter, but much smaller, and still a prototype.
         (padding-all 4 (text "Add"))))))
 ```
 
-`app` runs every frame and returns the widget to show. The d-pad moves the focus,
+`app` runs each frame and returns the widget to show. The d-pad moves the focus,
 and A presses the focused button.
 
 ## Run
@@ -34,7 +34,7 @@ bb test
 
 ## Widgets
 
-Every pdui function works without the `pdui_` prefix and with dashes:
+Each pdui function works without the `pdui_` prefix and with dashes:
 `pdui_list_view` is `list-view`. cljpd reads `pdui.h`, so new widgets work at
 once.
 
@@ -91,7 +91,7 @@ There is no garbage collector, so:
 
 - Vectors have a fixed size, or a maximum with `^{:max 20}`. Their items have one
   type. Maps have fixed keys.
-- Every `swap!` copies the whole map. Keep big vectors in atoms of their own.
+- Each `swap!` copies the whole map. Keep big vectors in atoms of their own.
 - Text from `str` and `format` lives for one frame, so an atom cannot hold such
   text. Store the parts, and build the text in `app`.
 - Functions are callbacks, not values. `map` only works among children;
