@@ -65,7 +65,12 @@ static SDFile* open_file(const char* path, FileOptions mode) {
     position = 0;
     if (mode == kFileWrite)
         memset(disk[i], 0, sizeof(disk[i])), exists[i] = true;
-    return exists[i] ? disk[i] : NULL;
+    return exists[i] && mode != kFileRead ? disk[i] : NULL; // nothing comes with the game
+}
+static int unlink_file(const char* path, int recursive) {
+    (void)recursive;
+    exists[slot(path)] = false;
+    return 0;
 }
 static int close_file(SDFile* f) {
     (void)f;
@@ -91,6 +96,8 @@ static int tell_file(SDFile* f) {
     return position;
 }
 static int rename_file(const char* from, const char* to) {
+    if (exists[slot(to)])
+        return -1; // as on a Playdate; the Simulator replaces the file
     memcpy(disk[slot(to)], disk[slot(from)], sizeof(disk[0]));
     exists[slot(to)] = true, exists[slot(from)] = false;
     return 0;
@@ -112,6 +119,7 @@ static const struct playdate_sprite fake_sprites = {
 static const struct playdate_file fake_files = {
     .open = open_file, .close = close_file, .write = write_file, .read = read_file,
     .seek = seek_file, .tell = tell_file, .rename = rename_file,
+    .unlink = unlink_file,
 };
 
 static void frame(void) {
@@ -146,7 +154,8 @@ PDUI_TEST(catch_scores_saves_and_forgets) {
     disk_full = true;
     move_to(&sprites[1], 24.0f, 220.0f);
     frame();
-    PDUI_CHECK(strcmp(disk[0], "13") == 0); // the old file is still there
+    PDUI_CHECK(exists[0] && strcmp(disk[0], "13") == 0); // the old file is still there
+    PDUI_CHECK(!exists[1]);
     disk_full = false;
 
     move_to(&sprites[2], 300.0f, 260.0f);
@@ -157,6 +166,11 @@ PDUI_TEST(catch_scores_saves_and_forgets) {
     frame();
     pdui_expect(pdui_find_text("Score 0  Best 0"), PDUI_FINDS_ONE);
     PDUI_CHECK(strcmp(disk[0], "0") == 0);
+
+    // The game stopped after the old file went and before the new one took its name.
+    strcpy(disk[1], "21");
+    exists[0] = false, exists[1] = true;
+    PDUI_CHECK(strcmp(cljpd_read_text("best.txt"), "21") == 0);
 }
 
 int main(void) {

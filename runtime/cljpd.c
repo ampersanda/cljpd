@@ -74,9 +74,25 @@ LCDSprite* cljpd_sprite_overlap(LCDSprite* sprite) {
     return first;
 }
 
+// Where a new version of a file is written before it takes the place of the old one.
+static const char* draft_of(const char* path) {
+    return pdui_arena_printf(cljpd_arena, "%s.new", path);
+}
+
 const char* cljpd_read_text(const char* path) {
     const struct playdate_file* files = cljpd_pd->file;
-    SDFile* file = path != NULL ? files->open(path, kFileRead | kFileReadData) : NULL;
+
+    if (path == NULL)
+        return NULL;
+    SDFile* file = files->open(path, kFileReadData);
+
+    if (file == NULL) { // the game stopped while cljpd_write_text replaced the file
+        const char* draft = draft_of(path);
+        file = draft != NULL ? files->open(draft, kFileReadData) : NULL;
+    }
+
+    if (file == NULL)
+        file = files->open(path, kFileRead);
 
     if (file == NULL)
         return NULL;
@@ -108,7 +124,7 @@ bool cljpd_write_text(const char* path, const char* text) {
     if (path == NULL || text == NULL)
         return false;
     // A full disk or a dead battery must not leave half a file.
-    const char* draft = pdui_arena_printf(cljpd_arena, "%s.new", path);
+    const char* draft = draft_of(path);
     SDFile* file = draft != NULL ? files->open(draft, kFileWrite) : NULL;
 
     if (file == NULL)
@@ -117,7 +133,15 @@ bool cljpd_write_text(const char* path, const char* text) {
     bool written = files->write(file, text, (unsigned int)size) == size;
     written = files->close(file) == 0 && written;
 
-    return written && files->rename(draft, path) == 0;
+    if (!written) {
+        files->unlink(draft, 0);
+
+        return false;
+    }
+    // On a Playdate, rename fails when the file exists, unlike in the Simulator.
+    files->unlink(path, 0);
+
+    return files->rename(draft, path) == 0;
 }
 
 int cljpd_parse_int(const char* text, int other) {
