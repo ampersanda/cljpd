@@ -1,0 +1,69 @@
+(ns catch)
+
+;; Turn the crank to catch the apples. Sprites move and collide, and the best
+;; score is kept in a file.
+(def ^LCDSprite basket (atom nil))
+
+(def world
+  (atom {:apples ^{:max 3 :of {:sprite (pd.sprite/newSprite) :speed 0.0}} []
+         :score 0
+         :best 0}))
+
+(def random (atom ^PduiRandom {:state 7}))
+
+(defn draw-basket [_ {:keys [x y width height]} _]
+  (pd.graphics/fillRect (int x) (int y) (int width) (int height) :black))
+
+(defn draw-apple [_ {:keys [x y width height]} _]
+  (pd.graphics/fillEllipse (int x) (int y) (int width) (int height) 0 0 :black))
+
+(defn sprite [width height]
+  (let [s (pd.sprite/newSprite)]
+    (pd.sprite/setSize s width height)
+    (pd.sprite/setCollideRect s {:x 0 :y 0 :width width :height height})
+    (pd.sprite/addSprite s)
+    s))
+
+(defn to-top [apple]
+  (pd.sprite/moveTo apple (randomf random 20 380) -10))
+
+(defn forget-best []
+  (swap! world assoc :best 0)
+  (write-text "best.txt" "0"))
+
+(defn start []
+  (let [b (sprite 48 10)]
+    (pd.sprite/setDrawFunction b draw-basket)
+    (pd.sprite/moveTo b 200 225)
+    (reset! basket b))
+  (dotimes [i 3]
+    (let [apple (sprite 12 12)]
+      (pd.sprite/setDrawFunction apple draw-apple)
+      (to-top apple)
+      (swap! world update :apples conj {:sprite apple :speed (+ 50 (* 25 i))})))
+  (swap! world assoc :best (parse-int (read-text "best.txt") 0))
+  (pd.system/addMenuItem "forget best" forget-best))
+
+(defn caught []
+  (swap! world update :score inc)
+  (when (> (:score @world) (:best @world))
+    (swap! world assoc :best (:score @world))
+    (write-text "best.txt" (str (:best @world)))
+    nil))
+
+(defn fall [{:keys [sprite speed]}]
+  (pd.sprite/moveBy sprite 0 (* speed (dt)))
+  (let [{:keys [y]} (pd.sprite/getPosition sprite)]
+    (cond
+      (= @basket (sprite-overlap sprite)) (do (caught) (to-top sprite))
+      (> y 240) (do (swap! world assoc :score 0) (to-top sprite)))))
+
+(defn app []
+  (when (nil? @basket) (start))
+  (let [{:keys [x]} (pd.sprite/getPosition @basket)]
+    (pd.sprite/moveTo @basket (clampf (+ x (crank)) 24 376) 225))
+  (doseq [apple (:apples @world)] (fall apple))
+  (stack {:alignment :top-left}
+    (sprites)
+    (padding-all 6
+      (text (str "Score " (:score @world) "  Best " (:best @world))))))

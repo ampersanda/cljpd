@@ -2,6 +2,8 @@
 
 #include "cljpd.h"
 
+#include <stdlib.h>
+
 #define ARENA_BYTES (128 * 1024)
 
 PlaydateAPI* cljpd_pd;
@@ -34,6 +36,102 @@ bool cljpd_held(PDButtons button) {
 
 void cljpd_log(const char* text) {
     cljpd_pd->system->logToConsole("%s", text);
+}
+
+static void paint_sprites(PlaydateAPI* pd, PduiRect bounds, void* userdata) {
+    (void)bounds;
+    (void)userdata;
+    pd->sprite->setAlwaysRedraw(1); // each frame starts with a clear screen
+    pd->sprite->updateAndDrawSprites();
+}
+
+PduiWidget* cljpd_sprites(PduiArena* arena) {
+    return pdui_custom_paint(arena, paint_sprites, NULL);
+}
+
+// ponytail: only the first hit, return them all when a game needs more.
+LCDSprite* cljpd_sprite_move(LCDSprite* sprite, float x, float y) {
+    float actual_x, actual_y;
+    int count = 0;
+    SpriteCollisionInfo* hits =
+        cljpd_pd->sprite->moveWithCollisions(sprite, x, y, &actual_x, &actual_y, &count);
+    LCDSprite* first = hits != NULL && count > 0 ? hits[0].other : NULL;
+
+    if (hits != NULL)
+        cljpd_pd->system->realloc(hits, 0);
+
+    return first;
+}
+
+LCDSprite* cljpd_sprite_overlap(LCDSprite* sprite) {
+    int count = 0;
+    LCDSprite** hits = cljpd_pd->sprite->overlappingSprites(sprite, &count);
+    LCDSprite* first = hits != NULL && count > 0 ? hits[0] : NULL;
+
+    if (hits != NULL)
+        cljpd_pd->system->realloc(hits, 0);
+
+    return first;
+}
+
+const char* cljpd_read_text(const char* path) {
+    const struct playdate_file* files = cljpd_pd->file;
+    SDFile* file = path != NULL ? files->open(path, kFileRead | kFileReadData) : NULL;
+
+    if (file == NULL)
+        return NULL;
+    files->seek(file, 0, SEEK_END);
+    int size = files->tell(file);
+    files->seek(file, 0, SEEK_SET);
+    char* text = size >= 0 ? pdui_arena_alloc(cljpd_arena, (size_t)size + 1) : NULL;
+    int done = 0;
+
+    while (text != NULL && done < size) {
+        int n = files->read(file, text + done, (unsigned int)(size - done));
+
+        if (n <= 0)
+            text = NULL;
+        else
+            done += n;
+    }
+    files->close(file);
+
+    if (text != NULL)
+        text[size] = '\0';
+
+    return text;
+}
+
+bool cljpd_write_text(const char* path, const char* text) {
+    const struct playdate_file* files = cljpd_pd->file;
+
+    if (path == NULL || text == NULL)
+        return false;
+    // A full disk or a dead battery must not leave half a file.
+    const char* draft = pdui_arena_printf(cljpd_arena, "%s.new", path);
+    SDFile* file = draft != NULL ? files->open(draft, kFileWrite) : NULL;
+
+    if (file == NULL)
+        return false;
+    int size = (int)strlen(text);
+    bool written = files->write(file, text, (unsigned int)size) == size;
+    written = files->close(file) == 0 && written;
+
+    return written && files->rename(draft, path) == 0;
+}
+
+int cljpd_parse_int(const char* text, int other) {
+    char* end = NULL;
+    long number = text != NULL ? strtol(text, &end, 10) : 0;
+
+    return end != text ? (int)number : other;
+}
+
+float cljpd_parse_float(const char* text, float other) {
+    char* end = NULL;
+    float number = text != NULL ? strtof(text, &end) : 0.0f;
+
+    return end != text ? number : other;
 }
 
 PduiWidget* cljpd_build(PduiArena* arena, void* userdata) {

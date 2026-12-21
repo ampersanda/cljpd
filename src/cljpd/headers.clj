@@ -4,7 +4,7 @@
   (:require [clojure.string :as str]))
 
 (def number-types
-  #{"int" "unsigned int" "unsigned" "size_t" "uint8_t" "uint16_t" "uint32_t" "int32_t" "MIDINote"})
+  #{"int" "unsigned int" "unsigned" "size_t" "uint8_t" "uint16_t" "uint32_t" "int16_t" "int32_t" "MIDINote"})
 
 (defn normalize [type]
   (let [t (-> type (str/replace #"\s+" " ") (str/replace " *" "*") str/trim)]
@@ -17,7 +17,7 @@
   "kDrawModeXOR and PDUI_AXIS_VERTICAL as [draw mode xor] and [pdui axis vertical]."
   [constant]
   (->> (if (str/starts-with? constant "k")
-         (re-seq #"[A-Z][a-z]+|[A-Z]+|\d+" constant)
+         (re-seq #"[A-Z]+(?![a-z])|[A-Z][a-z]+|\d+" constant)
          (str/split constant #"_"))
        (map str/lower-case)))
 
@@ -34,7 +34,7 @@
     []
     (for [param (str/split text #",")
           :let [[_ type name] (or (re-matches #"(?s)\s*(.*[\s*])(\w+)\s*" param) [nil param "_"])]]
-      {:type (normalize type) :name name})))
+      {:type (normalize type) :raw (str/trim type) :name name})))
 
 (defn- functions [text pattern]
   (into {} (for [[_ ret name args] (re-seq pattern text)
@@ -46,7 +46,7 @@
 
 (defn- typedefs [text]
   {:structs
-   (into {} (for [[_ body name] (re-seq #"(?s)typedef struct \{([^}]*)\} (\w+);" text)]
+   (into {} (for [[_ body name] (re-seq #"(?s)typedef struct\s*\{([^}]*)\} (\w+);" text)]
               [name (vec (for [[_ type names] (re-seq #"([\w ]+?\**)\s*(\w+(?:,\s*\w+)*);" body)
                                field (str/split names #",\s*")]
                            [(keyword (str/replace field "_" "-")) (normalize type)]))]))
@@ -60,9 +60,18 @@
    (into {} (for [[_ ret name args] (re-seq #"(?s)typedef ([\w ]+\*?) ?\(\*(\w+)\)\((.*?)\);" text)]
               [name {:ret (normalize ret) :params (vec (params args))}]))})
 
+(defn- sdk-callbacks
+  "typedef void Name(...), which the SDK takes as Name*."
+  [text]
+  {:callbacks
+   (into {} (for [[_ ret name args] (re-seq #"typedef ([\w ]+?\**)\s*(\w+)\(([^()]*)\);" text)]
+              [(str name "*") {:ret (normalize ret) :params (vec (params args))}]))})
+
 (def ^:private sdk-parts
   {"system" ["pd_api_sys.h" "playdate_sys"]
    "graphics" ["pd_api_gfx.h" "playdate_graphics"]
+   "sprite" ["pd_api_sprite.h" "playdate_sprite"]
+   "file" ["pd_api_file.h" "playdate_file"]
    "display" ["pd_api_display.h" "playdate_display"]
    "sound" ["pd_api_sound.h" "playdate_sound"]})
 
@@ -77,9 +86,9 @@
   "Everything callable: {:functions {name {:c :ret :params}} :structs :enums :callbacks}"
   [{:keys [pdui runtime sdk]}]
   (let [own (strip-comments (str (slurp (str pdui "/pdui.h")) (slurp (str runtime "/cljpd.h"))))
-        graphics (strip-comments (slurp (str sdk "/C_API/pd_api/pd_api_gfx.h")))
-        system (strip-comments (slurp (str sdk "/C_API/pd_api/pd_api_sys.h")))
-        types (apply merge-with merge (map typedefs [graphics system own]))
+        parts (for [part ["gfx" "sys" "sprite" "file"]]
+                (strip-comments (slurp (str sdk "/C_API/pd_api/pd_api_" part ".h"))))
+        types (apply merge-with merge (concat (map sdk-callbacks parts) (map typedefs parts) [(typedefs own)]))
         alignments (map second (re-seq #"#define (PDUI_ALIGNMENT_\w+)" own))]
     (-> types
         (assoc :functions

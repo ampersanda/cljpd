@@ -22,6 +22,28 @@ bool cljpd_held(PDButtons button);
 
 void cljpd_log(const char* text);
 
+// A widget that updates and draws the sprites. Sprites clear the screen behind
+// them, so put it first in a stack, over the full screen.
+PduiWidget* cljpd_sprites(PduiArena* arena);
+
+// Moves a sprite until it hits another one. The first sprite it hit, or NULL.
+LCDSprite* cljpd_sprite_move(LCDSprite* sprite, float x, float y);
+
+// A sprite whose collide rect overlaps the one of this sprite, or NULL.
+LCDSprite* cljpd_sprite_overlap(LCDSprite* sprite);
+
+// The text of a file, for one frame, or NULL. Looks in the data folder of the
+// game first, then in the game.
+const char* cljpd_read_text(const char* path);
+
+// Replaces a file in the data folder. False when that fails, and then the old
+// file is still there.
+bool cljpd_write_text(const char* path, const char* text);
+
+// The number that a text starts with, or `other` when there is none.
+int cljpd_parse_int(const char* text, int other);
+float cljpd_parse_float(const char* text, float other);
+
 // ---------------------------------------------------------------------------
 // Used by the compiled code
 // ---------------------------------------------------------------------------

@@ -54,6 +54,10 @@ static inline float cljpd_modf(float a, float b) {
     return (r != 0.0f && (r < 0.0f) != (b < 0.0f)) ? r + b : r;
 }
 
+static inline size_t cljpd_length(const char* text) {
+    return text != NULL ? strlen(text) : 0;
+}
+
 static inline bool cljpd_same_text(const char* a, const char* b) {
     return a == b || (a != NULL && b != NULL && strcmp(a, b) == 0);
 }

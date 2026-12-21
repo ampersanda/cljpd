@@ -46,9 +46,36 @@ once.
 - A callback is a function name, `(fn [] ...)` or `#(...)`. A callback can use
   the locals around the widget.
 - SDK functions are `(pd.system/getBatteryPercentage)`. The parts are
-  `pd.system`, `pd.graphics`, `pd.display` and `pd.sound`.
+  `pd.system`, `pd.graphics`, `pd.sprite`, `pd.file`, `pd.display` and `pd.sound`.
 - `(seconds)`, `(dt)`, `(crank)`, `(pressed? :a)` and `(held? :up)` come from
   the runtime. `(println ...)` writes to the console.
+
+## Sprites, files and the menu
+
+```clojure
+(def ^LCDSprite player (atom nil))
+
+(when (nil? @player) (reset! player (pd.sprite/newSprite)))
+(let [{:keys [x y]} (pd.sprite/getPosition @player)] ...)
+(sprite-move @player 20 30)       ; the first sprite it hit, or nil
+(stack (sprites) (text "Score"))  ; draws the sprites, under the text
+
+(write-text "best.txt" (str best))
+(parse-int (read-text "best.txt") 0)
+(pd.system/addMenuItem "restart" restart)
+```
+
+- An atom can hold a sprite, bitmap, file or menu item. Give the type with
+  `^LCDSprite` before the name. Free what you no longer need, as in C.
+- SDK functions that answer through pointers give a map, such as `{:x :y}`.
+- Text needs no length: `(pd.graphics/drawText "hi" :ascii-encoding 0 0)`.
+- The Playdate calls menu and sprite functions in a later frame, so they cannot
+  use locals. Keep what they need in an atom.
+- A function that gives the SDK a constant needs its type:
+  `(defn ^SpriteCollisionResponseType bump [a b] :bounce)`.
+
+`examples/catch` uses all of these. Not available yet: the parts inside
+`pd.sound` such as synths, listing files, JSON, network, scoreboards and Lua.
 
 ## State
 
@@ -80,9 +107,9 @@ For the state of a widget, name the C struct:
 ## What works
 
 `def` `defn` `defmacro` `let` `if` `when` `cond` `case` `if-let` `when-let` `and`
-`or` `not` `do` `->` `->>` `doseq` `dotimes` `reduce` `for` `range` `count` `nth`
+`or` `not` `do` `->` `->>` `loop` `recur` `doseq` `dotimes` `reduce` `for` `range` `count` `nth`
 `get` `get-in` `first` `peek` `last` `conj` `pop` `mapv` `filterv` `empty?` `str` `format`, arithmetic and comparisons, and
-`{:keys [...]}` in `let` and parameters. Functions need no type hints, except the
+`{:keys [...]}` and `[a b]` in `let`, `loop` and parameters. Functions need no type hints, except the
 return type of a function that calls itself: `(defn ^int fact [n] ...)`.
 
 ## How this differs from Clojure
@@ -96,16 +123,18 @@ There is no garbage collector, so:
   text. Store the parts, and build the text in `app`.
 - Functions are callbacks, not values. `map` only works among children;
   use `mapv` and `filterv` for vectors.
-- There is no `loop`, lazy sequence or REPL.
+- There is no lazy sequence or REPL.
 
 Some results differ too:
 
 - `and` and `or` return true or false, not one of their values.
 - `(/ 1 2)` is `0.5`, because there are no ratios.
 - A number as a condition is an error. In Clojure `0` is true, and in C false.
-- An index outside a vector stops the game with a message.
+- An index outside a vector stops the game with a message, unless `nth` or `get`
+  has a default.
 
-The compiler reports these with the file, line and column.
+The compiler reports these with the file, line and column. It cannot check a
+function with parameters that nothing calls, and says so.
 
 ## Files
 

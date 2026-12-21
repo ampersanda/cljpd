@@ -17,6 +17,9 @@
 (def ^:dynamic *state* "An atom with everything the program has defined so far.")
 (def ^:dynamic *at* "The form being compiled, for error messages." nil)
 (def ^:dynamic *captured* "In a callback, an atom of the outer locals it uses." nil)
+(def ^:dynamic *recur*
+  "Where `recur` goes: {:label :locals [[c type] ...] :used atom}. nil where it is not the last thing."
+  nil)
 
 (defn- fail [& message]
   (throw (ex-info (apply str message) (merge {:cljpd true} (meta *at*)))))
@@ -72,6 +75,9 @@
 (defn- text-param? [t] (= t "const char*"))
 (defn- number? [t] (contains? #{"int" "float"} t))
 (defn- widget? [t] (= t "PduiWidget*"))
+(defn- sdk-pointer?
+  "Sprites, bitmaps, files and so on live until the program frees them. Widgets live for one frame."
+  [t] (and (pointer? t) (boolean (re-find #"^(LCD|PD|SDFile)" t))))
 
 (defn- list-type? [t] (and (vector? t) (= :list (first t))))
 (defn- items? [t] (and (vector? t) (contains? #{:vec :list} (first t))))
@@ -129,7 +135,9 @@
   "The C code of a compiled expression where a value of type `want` belongs."
   [{:keys [c t]} want]
   (cond
+    (= t "recur") (fail "recur must be the last thing that a loop or function does")
     (= t want) c
+    (and (= want "tmp") (= t "str")) c
     (= want "void") (str "(void)(" c ")")
     (and (= want "float") (= t "int")) (if (re-matches #"\(?-?\d+\)?" c) (str (str/replace c #"[()]" "") ".0f") (str "(float)(" c ")"))
     (and (= want "int") (= t "bool")) c
@@ -180,7 +188,22 @@
                   [(str code more) env]))
               [(str (c-type t) " " whole " = " c "; ") env] (:keys pattern)))
 
-    :else (fail "cannot bind " pattern ": use a name or {:keys [...]}")))
+    (vector? pattern)
+    (let [whole (unique "vector")
+          [names [_ all]] (split-with #(not= :as %) pattern)
+          here {:c whole :t t :place true}]
+      (need-items t (str "binding " pattern))
+      (when (some #{'&} names) (fail "[a & more] is not supported: use nth or a loop"))
+      (when (and (= :vec (first t)) (> (count names) (nth t 2)))
+        (fail pattern " has " (count names) " names, but the vector has " (nth t 2) " items"))
+      (reduce (fn [[code env] [i sub]]
+                (let [item (if (list-type? t) (str "cljpd_index(" i ", " (size here) ")") i)
+                      [more env] (bind sub {:c (str whole ".v[" item "]") :t (second t)} env)]
+                  [(str code more) env]))
+              [(str (c-type t) " " whole " = " c "; (void)" whole "; ") (if all (assoc env all here) env)]
+              (map-indexed vector names)))
+
+    :else (fail "cannot bind " pattern ": use a name, [a b] or {:keys [...]}")))
 
 (defn- lookup [sym env]
   (when-let [{:keys [c t outer] :as local} (env sym)]
@@ -191,7 +214,7 @@
 (defn- body
   "Several forms, of which the last is the value."
   [forms env want]
-  (let [values (map #(coerce % "void" env) (butlast forms))
+  (let [values (binding [*recur* nil] (doall (map #(coerce % "void" env) (butlast forms))))
         result (if (seq forms) (ex (last forms) env want) {:c "NULL" :t "nil"})]
     (if (empty? values)
       result
@@ -199,16 +222,61 @@
 
 (defn- compile-let [bindings forms env want]
   (when (odd? (count bindings)) (fail "let needs pairs of a name and a value"))
-  (let [[code env] (reduce (fn [[code env] [pattern form]]
-                             (let [[more env] (bind pattern (ex form env nil) env)]
-                               [(str code more) env]))
-                           ["" env] (partition 2 bindings))
+  (let [[code env] (binding [*recur* nil]
+                     (reduce (fn [[code env] [pattern form]]
+                               (let [[more env] (bind pattern (ex form env nil) env)]
+                                 [(str code more) env]))
+                             ["" env] (partition 2 bindings)))
         result (body forms env want)]
     (assoc result :c (str "({ " code (:c result) "; })"))))
 
 ;; ---------------------------------------------------------------------------
 ;; Loops
 ;; ---------------------------------------------------------------------------
+
+(defn- with-recur
+  "Compiles code that `recur` can start again. Returns [label-code result]."
+  [locals compile]
+  (let [label (unique "again"), used (atom false)
+        result (binding [*recur* {:label label :locals locals :used used}] (compile))]
+    (when (= "recur" (:t result)) (fail "this never ends: recur is all that it does"))
+    [(when @used (str label ":; ")) result]))
+
+(defn- compile-recur [args env]
+  (let [{:keys [label locals used]} (or *recur* (fail "recur must be the last thing that a loop or function does"))
+        _ (when (not= (count args) (count locals))
+            (fail "recur needs " (count locals) " values, got " (count args)))
+        ;; All values are ready before the first local changes.
+        values (binding [*recur* nil] (doall (map (fn [arg [_ t]] (coerce arg t env)) args locals)))
+        news (doall (map (fn [_] (unique "next")) locals))]
+    (reset! used true)
+    {:c (str "({ " (str/join (map (fn [[_ t] n v] (str (c-type t) " " n " = " v "; ")) locals news values))
+             (str/join (map (fn [[c] n] (str c " = " n "; ")) locals news)) "goto " label "; })")
+     :t "recur"}))
+
+(defn- compile-loop [bindings forms env want]
+  (when (odd? (count bindings)) (fail "loop needs pairs of a name and a value"))
+  (let [[code env locals]
+        (binding [*recur* nil]
+          (reduce (fn [[code env locals] [pattern form]]
+                    (let [{:keys [c t]} (ex form env nil)
+                          t (if (text? t) "tmp" t)
+                          local (unique (if (symbol? pattern) pattern "loop"))
+                          _ (when (= t "void") (fail pattern " has no value"))
+                          [more env] (if (symbol? pattern)
+                                       ["" (assoc env pattern {:c local :t t :place true})]
+                                       (bind pattern {:c local :t t} env))]
+                      [(str code (c-type t) " " local " = " c "; (void)" local "; " more) env
+                       (conj locals [local t pattern])]))
+                  ["" env []] (partition 2 bindings)))
+        ;; [a b] and {:keys [...]} are taken apart again in each round.
+        [parts env] (reduce (fn [[code env] [local t pattern]]
+                              (if (symbol? pattern)
+                                [code env]
+                                (let [[more env] (bind pattern {:c local :t t} env)] [(str code more) env])))
+                            ["" env] locals)
+        [label result] (with-recur locals #(body forms env want))]
+    (assoc result :c (str "({ " code label parts (:c result) "; })"))))
 
 (defn- loops
   "C loops for the bindings of a `for`. `inner` gives the code inside, from env."
@@ -217,7 +285,7 @@
     (inner env)
     (let [[pattern form & more] bindings]
       (cond
-        (= pattern :when) (str "if (" (condition form env) ") { " (loops more env inner) "} ")
+        (= pattern :when) (str "if (!!(" (condition form env) ")) { " (loops more env inner) "} ")
         (= pattern :let) (let [[code env] (reduce (fn [[code env] [p f]]
                                                     (let [[d env] (bind p (ex f env nil) env)]
                                                       [(str code d) env]))
@@ -294,7 +362,7 @@
                                          [code (assoc env p {:c n :t t})]
                                          (let [[d env] (bind p {:c n :t t} env)] [(str code d) env])))
                                      ["" {}] (map vector params names types))
-                  {:keys [c t] :as result} (body forms env hint)
+                  [label {:keys [c t] :as result}] (with-recur (map vector names types) #(body forms env hint))
                   ret (or hint t)
                   head (str "static " (c-type ret) " " (get-in @*state* [:instances id :c]) "("
                             (if (seq params)
@@ -305,7 +373,7 @@
               (swap! *state* update :prototypes conj (str head ";"))
               (swap! *state* update :code conj
                      (str "#line " (:row (meta (:form f)) 1) " \"" (:file @*state*) "\"\n" head " { "
-                          (str/join (map #(str "(void)" % "; ") names)) code
+                          (str/join (map #(str "(void)" % "; ") names)) label code
                           (if (= ret "void") (str c "; }") (str "return " (convert result ret) "; }"))))))
           (get-in @*state* [:instances id])))))
 
@@ -348,8 +416,11 @@
         code (binding [*captured* captured]
                (coerce (cons 'do forms) ret inner))
         struct (str "struct " c "_env")
+        _ (when (and (seq @captured) (str/ends-with? type "*"))
+            (fail "the Playdate calls this function in a later frame, when the local "
+                  (str/join ", " (keys @captured)) " is gone: use an atom"))
         head (str "static " ret " " c "("
-                  (str/join ", " (map #(str (:type %) " " (or (names %) (:name %))) params)) ")")]
+                  (str/join ", " (map #(str (:raw %) " " (or (names %) (:name %))) params)) ")")]
     (swap! *state* update :prototypes conj (str head ";"))
     (swap! *state* update :code conj
            (str (when (seq @captured)
@@ -373,6 +444,8 @@
 ;; ---------------------------------------------------------------------------
 ;; Calling C
 ;; ---------------------------------------------------------------------------
+
+(defn- sdk? [c] (str/starts-with? c "cljpd_pd->"))
 
 (def ^:private unset-floats #{"width" "height" "left" "top" "right" "bottom"})
 (def ^:private optional-ints #{"focused" "maintain_size" "tile" "loop" "has_scrim" "x_offset"})
@@ -403,11 +476,11 @@
         (reset! *state* before)
         t))))
 
-(defn- call-c
+(defn- call-c*
   "Calls a C function. A map in front gives arguments by name, and the fields of
   a style struct. The other arguments follow in order; a widget goes to the next
   parameter that takes one."
-  [{:keys [c ret params]} args env]
+  [{:keys [c ret params outs]} args env]
   (let [[props args] (if (and (map? (first args)) (every? keyword? (keys (first args)))
                               (not (get-in *api* [:structs (:type (first params))])))
                        [(first args) (rest args)] [{} args])
@@ -425,7 +498,7 @@
       (if (empty? params)
         (do
           (when (seq args) (fail "too many arguments: " (str/join " " args)))
-          (let [call (str c "(" (str/join ", " out) ")")]
+          (let [call (str c "(" (str/join ", " (concat out outs)) ")")]
             {:c (if before (str "({ " before call "; })") call)
              :t (if (text-param? ret) "tmp" ret)}))
         (let [{:keys [type name] :as p} (first params)
@@ -443,8 +516,15 @@
             (let [{b :before a :args} (children args env)]
               (recur (rest more) [] (into out a) (str before b) capture))
 
-            (and (str/ends-with? type "*") (= "count" (:name (first more))) (or given? (seq args)))
-            (recur (rest more) args' (into out (vector-arg value env)) before capture)
+            (and (str/ends-with? type "*") (re-find #"^count$|Count$" (:name (first more) "")) (or given? (seq args)))
+            (let [[items n] (vector-arg value env)]
+              (recur (rest more) args' (conj out (str (when (sdk? c) (str "(" type ")")) items) n) before capture))
+
+            ;; Text as bytes and a length: the length needs no argument.
+            (and (= type "void*") (= "len" (:name (first more))) (seq args) (text? (arg-type value env)))
+            (let [text (unique "text")]
+              (recur (rest more) args' (conj out text (str "cljpd_length(" text ")"))
+                     (str before "const char* " text " = " (:c (ex value env nil)) "; ") capture))
 
             (seq (style-props p))
             (recur more args (conj out (struct-literal (into {} (style-props p)) type env)) before capture)
@@ -464,6 +544,22 @@
                 (recur more args' (conj out (:c cb)) before (or (:capture cb) capture))))
 
             :else (recur more args' (conj out (coerce value type env)) before capture)))))))
+
+(defn- call-c
+  "An SDK function that answers through pointers at its end, such as
+  getPosition(sprite, float* x, float* y), gives a map: {:x :y}."
+  [{:keys [c ret params] :as f} args env]
+  (let [outs (when (and (sdk? c) (= ret "void"))
+               (reverse (take-while #(#{"int*" "float*"} (:type %)) (reverse params))))]
+    (if (and (seq outs) (= (count args) (- (count params) (count outs))))
+      (let [t [:map (vec (sort-by (comp str first) (for [{:keys [type name]} outs]
+                                                     [(keyword name) (subs type 0 (dec (count type)))])))]
+            m (unique "answer")
+            call (call-c* (assoc f :params (drop-last (count outs) params)
+                                 :outs (map #(str "&" m "." (field-c (keyword (:name %)))) outs))
+                          args env)]
+        {:c (str "({ " (c-type t) " " m " = { 0 }; " (:c call) "; " m "; })") :t t})
+      (call-c* f args env))))
 
 ;; ---------------------------------------------------------------------------
 ;; Values
@@ -488,7 +584,7 @@
       (let [values (sort-by (comp str first) (for [[k v] form] [k (part v)]))]
         (when-not (every? keyword? (keys form)) (fail "the keys of a map must be keywords"))
         (doseq [[k v] values]
-          (when (or (#{"tmp" "nil" "void"} (:t v)) (pointer? (:t v)))
+          (when (or (#{"tmp" "nil" "void"} (:t v)) (and (pointer? (:t v)) (not (sdk-pointer? (:t v)))))
             (fail k " cannot hold " (if (= "tmp" (:t v)) "text made with str, which lives for one frame"
                                         (type-name (:t v))))))
         (wrap [:map (vec (for [[k v] values] [k (:t v)]))]
@@ -555,6 +651,23 @@
                 {:c (str c "." (field-c k)) :t (if (text-param? ft) "tmp" ft) :place place})))
           value ks))
 
+(defn- path-or
+  "One key or index inside a value, or `default` when it is not there."
+  [{:keys [c t] :as value} k default env]
+  (cond
+    (items? t)
+    (let [xs (unique "items"), i (unique "i")
+          other (ex default env (second t))
+          both (or (unify (second t) (:t other))
+                   (fail "the default must have the type of the items, " (type-name (second t))
+                         ", got " (type-name (:t other))))]
+      {:c (str "({ " (c-type t) " " xs " = " c "; int " i " = " (coerce k "int" env) "; "
+               i " >= 0 && " i " < " (size {:c xs :t t}) " ? " (convert {:c (str xs ".v[" i "]") :t (second t)} both)
+               " : " (convert other both) "; })")
+       :t both})
+    (and (fields t) (not (contains? (fields t) k))) (ex default env nil)
+    :else (path value [k] env)))
+
 (defn- change
   "A copy of a map with changes: [[path value-fn] ...]."
   [value changes env]
@@ -613,11 +726,19 @@
                :t t}))
           (doall (map #(ex % env nil) forms))))
 
+;; The !! in `if (!!(a == b))` keeps C from warning about double parentheses.
 (defn- compile-if [[test then else] env want]
-  (let [c (condition test env)
+  (let [c (binding [*recur* nil] (condition test env))
         a (ex then env want), b (ex else env want)]
-    (if (or (= want "void") (= "void" (:t a)) (= "void" (:t b)))
-      {:c (str "({ if (" c ") { (void)(" (:c a) "); } else { (void)(" (:c b) "); } })") :t "void"}
+    (cond
+      (= "recur" (:t a) (:t b)) {:c (str "({ if (!!(" c ")) { " (:c a) "; } else { " (:c b) "; } })") :t "recur"}
+      (= "recur" (:t a)) {:c (str "({ if (!!(" c ")) { " (:c a) "; } " (:c b) "; })") :t (:t b)}
+      (= "recur" (:t b)) {:c (str "({ if (!(" c ")) { " (:c b) "; } " (:c a) "; })") :t (:t a)}
+
+      (or (= want "void") (= "void" (:t a)) (= "void" (:t b)))
+      {:c (str "({ if (!!(" c ")) { (void)(" (:c a) "); } else { (void)(" (:c b) "); } })") :t "void"}
+
+      :else
       (let [t (or (unify (:t a) (:t b))
                   (fail "both sides of if must have one type, got "
                         (type-name (:t a)) " and " (type-name (:t b))))]
@@ -634,7 +755,7 @@
 
 (defn- compile-reduce [[f init coll] env]
   (let [acc (unique "acc"), sym (gensym "acc"), item (gensym "item")
-        start (ex init env nil)
+        start (let [s (ex init env nil)] (if (text? (:t s)) (assoc s :t "tmp") s))
         env (assoc env sym {:c acc :t (:t start)})
         step (fn [env] (str acc " = " (convert (apply-form f (env sym) [item] env) (:t start)) "; "))]
     {:c (str "({ " (c-type (:t start)) " " acc " = " (:c start) "; "
@@ -745,7 +866,9 @@
                (change m [[[k] #(convert (apply-form f % more env) (:t %))]] env))
       update-in (let [[m ks f & more] args]
                   (change m [[ks #(convert (apply-form f % more env) (:t %))]] env))
-      (get nth) (path (one) [(second args)] env)
+      (get nth) (if (= 3 (count args))
+                  (path-or (one) (second args) (last args) env)
+                  (path (one) [(second args)] env))
       get-in (path (one) (second args) env)
       first (path (one) [0] env)
       count (let [{:keys [c t] :as value} (one)]
@@ -773,28 +896,36 @@
       (for map map-indexed) (fail op " works among the children of a widget. For a vector, use mapv")
       (filter remove) (fail "use filterv, which gives a vector")
       (fn fn*) (fail "a function can only be a callback, such as :on-press")
-      (loop recur) (fail op " is not supported: use doseq, reduce or a function")
+      loop (compile-loop (first args) (rest args) env want)
+      recur (compile-recur args env)
       nil)))
 
 (def ^:private clojure-macros '#{when when-not if-not cond -> ->> if-let when-let as->})
 
+(def ^:private tail-forms "Where the last form can be a recur." (into '#{do let let* if case loop recur} clojure-macros))
+
 (defn- plain [sym]
   (if (= "clojure.core" (namespace sym)) (symbol (name sym)) sym))
 
-(defn- compile-call [[head & args :as form] env want]
+(defn- compile-call* [op args env want]
+  (cond
+    (and (keyword? op) (next args)) (path-or (ex (first args) env nil) op (second args) env)
+    (keyword? op) (path (ex (first args) env nil) [op] env)
+    (not (symbol? op)) (fail "cannot call " (pr-str op))
+    (env op) (fail op " is a local value, not a function")
+    (get-in @*state* [:macros op]) (ex (apply (get-in @*state* [:macros op]) args) env want)
+    (get-in @*state* [:functions op]) (call-user op args env)
+    (clojure-macros op) (ex (macroexpand-1 (cons (symbol "clojure.core" (name op)) args)) env want)
+    :else
+    (or (special op args env want)
+        (when-let [f (get-in *api* [:functions (str/replace (str op) #"[?!]$" "")])]
+          (call-c f args env))
+        (fail "there is no function " op))))
+
+(defn- compile-call [[head & args] env want]
   (let [op (if (symbol? head) (plain head) head)]
-    (cond
-      (keyword? op) (path (ex (first args) env nil) [op] env)
-      (not (symbol? op)) (fail "cannot call " (pr-str op))
-      (env op) (fail op " is a local value, not a function")
-      (get-in @*state* [:macros op]) (ex (apply (get-in @*state* [:macros op]) args) env want)
-      (get-in @*state* [:functions op]) (call-user op args env)
-      (clojure-macros op) (ex (macroexpand-1 (cons (symbol "clojure.core" (name op)) args)) env want)
-      :else
-      (or (special op args env want)
-          (when-let [f (get-in *api* [:functions (str/replace (str op) #"[?!]$" "")])]
-            (call-c f args env))
-          (fail "there is no function " op)))))
+    (binding [*recur* (when (or (tail-forms op) (get-in @*state* [:macros op])) *recur*)]
+      (compile-call* op args env want))))
 
 (defn- ex
   "Compiles a form. `want` is the type its place needs, if known."
@@ -830,6 +961,14 @@
 ;; Programs
 ;; ---------------------------------------------------------------------------
 
+(defn- define-pointer
+  "(def ^LCDSprite player (atom nil))"
+  [sym tag]
+  (let [t (str tag "*"), global (global-name sym)]
+    (when-not (sdk-pointer? t) (fail "an atom cannot hold a " tag))
+    (swap! *state* update :globals conj (str "static " t " " global " = NULL;"))
+    {:c global :t t}))
+
 (defn- define-global [sym form tag const?]
   (if-let [struct (and (map? form) (some-> (or (:tag (meta form)) tag) str))]
     (let [c (global-name sym)]
@@ -859,8 +998,12 @@
       (def defonce)
       (let [value (last args)]
         (if (and (seq? value) (= 'atom (first value)))
-          (let [a (define-global sym (second value) nil false)]
-            (when (#{"nil" "tmp"} (:t a)) (fail "an atom needs a first value with a type"))
+          (let [tag (:tag (meta sym))
+                a (if (and tag (nil? (second value)))
+                    (define-pointer sym tag)
+                    (define-global sym (second value) nil false))]
+            (when (#{"nil" "tmp"} (:t a))
+              (fail "an atom needs a first value with a type, or a type: (def ^LCDSprite player (atom nil))"))
             (swap! *state* assoc-in [:atoms sym] a))
           (let [c (define-global sym value nil true)]
             (swap! *state* assoc-in [:constants sym] c))))
@@ -904,6 +1047,9 @@
           ;; Functions that nothing calls are checked too, where the types are known.
           (doseq [[sym f] (:functions @*state*) :when (empty? (:params f))]
             (instance sym []))
+          (doseq [sym (remove (set (map first (keys (:instances @*state*)))) (keys (:functions @*state*)))]
+            (binding [*out* *err*]
+              (println (str file ": nothing calls " sym ", so it was not checked"))))
           (let [s @*state*
                 section #(when (seq %) (str (str/join "\n" %) "\n\n"))]
             (str "// Made by cljpd from " file ". Changes here are lost.\n\n"

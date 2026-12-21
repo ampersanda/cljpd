@@ -41,6 +41,9 @@
    (defn ^int fact [k] (if (< k 2) 1 (* k (fact (dec k)))))
    (defn shadow [x] (let [x (+ x 1) x (* x 2)] x))
    (defn sum-of [{:keys [x y]}] (+ x y))
+   (defn gcd [x y] (if (zero? y) x (recur y (mod x y))))
+   (defn countdown [[x y]] (if (pos? x) (recur [(dec x) (+ y 2)]) y))
+   (defn swapped [[x y]] [y x])
    (defn sign [k] (cond (neg? k) \"minus\" (zero? k) \"zero\" :else \"plus\"))")
 
 (def expressions
@@ -75,6 +78,20 @@
     (do (swap! g assoc :dots [{:x 1 :y 1} {:x 2 :y 2}]) (reduce (fn [t {:keys [x y]}] (+ t x y)) 0.0 (:dots @g)))
     (total few) (total (conj few 9)) (count few) (total (conj (filterv even? [1 2 3 4]) 10 20))
     (do (doseq [x @xs] (swap! xs assoc 0 x)) (first @xs)) (let [v (conj @xs 6)] (- (count v) (count @xs)))
+    (nth [1 2] 5 0) (nth [1 2] 1 0) (nth [1 2] -1 7) (get [1 2] 9 0.5) (get [1 2] 0 0.5) (get [1 2] -1 3)
+    (get {:x 1} :y 5) (get {:x 1} :x 5) (:y {:x 1} "none") (:x (first points) 9) (get names 7 "nobody")
+    (get few 2 -1) (get few 1 -1) (nth names 9 (str "no" 1)) (:x (nth points 9 {:x 8 :y 1}))
+    (let [[x y] [1 2]] (- x y)) (let [[_ y] names] y) (let [[x [y z]] [[1 2] [3 4]]] (+ (first x) z y))
+    (let [[x :as all] [5 6]] (+ x (count all))) (let [[{:keys [x]} {:keys [y]}] points] (+ x y))
+    (let [[x y] few] (* x y)) (first (swapped [1 2])) (reduce (fn [t [x y]] (+ t (* x y))) 0 [[1 2] [3 4]])
+    (do (doseq [[x y] [[1 2] [3 4]]] (swap! n + (* x y))) @n)
+    (loop [i 0 t 0] (if (< i 5) (recur (inc i) (+ t i)) t)) (loop [x 1 y 2 i 0] (if (= i 3) (- x y) (recur y x (inc i))))
+    (loop [i 0] (when (< i 3) (recur (inc i)))) (loop [i 9] (cond (> i 5) (recur (- i 2)) (odd? i) (str "odd" i) :else "even"))
+    (loop [s "" i 0] (if (< i 3) (recur (str s i) (inc i)) s)) (loop [[x y] [0 1] i 0] (if (< i 10) (recur [y (+ x y)] (inc i)) x))
+    (loop [i 0] (let [j (* i i)] (if (> j 50) j (do (swap! n inc) (recur (inc i)))))) @n
+    (loop [i 0 t 0] (if (< i 3) (recur (inc i) (+ t (loop [j 0] (if (< j i) (recur (inc j)) j)))) t))
+    (loop [i 3] (case i 0 "done" (recur (dec i)))) (gcd 48 18) (countdown [3 1])
+    (reduce (fn [t x] (str t x)) "" [1 2 3]) (if (odd? @n) "odd" (str "even" 1))
     (str "end")])
 
 (deftest answers-match-clojure
@@ -124,6 +141,7 @@ int main(void) {
 
 (deftest groceries-play-through (play "groceries"))
 (deftest sparks-play-through (play "sparks"))
+(deftest catch-play-through (play "catch"))
 
 ;; --- widgets and callbacks ----------------------------------------------------------
 
@@ -143,6 +161,10 @@ int main(void) {
                         "(list-view-builder {:item-extent 9 :item-count 5 :offset 0 :builder (fn [i] (text (str i)))})" "cljpd_arena = arena; return pdui_text("
                         "(tab-bar {:labels [\"a\" \"b\"] :active 0})" ".v, 2, 0, NULL, NULL)"
                         "(do (scroll-tick s 0.1 50) (text \"a\"))" "pdui_scroll_tick(&app_s, (0.1f), 50.0f)"
+                        "(do (pd.graphics/drawText \"abc\" :ascii-encoding 1 2) (text \"a\"))" ", kASCIIEncoding, 1, 2)"
+                        "(do (pd.system/addOptionsMenuItem \"m\" [\"a\" \"b\"] (fn [] nil)) (text \"a\"))" ".v, 2, callback_"
+                        "(text (str (:outx (pd.system/getAccelerometer))))" "getAccelerometer(&answer_"
+                        "(do (pd.sprite/setBounds (pd.sprite/newSprite) {:x 1 :y 2 :width 3 :height 4}) (text \"a\"))" ".width = 3.0f"
                         "(text (if (pd.system/isCrankDocked) \"a\" \"b\"))" nil}
             :when c]
       (testing source
@@ -171,6 +193,17 @@ int main(void) {
                             "(def v [1 \"a\"]) (defn app [] nil)" "must have one type"
                             "(defn app [] (case 1 2 nil))" "case needs a value"
                             "(defn app [] (padding-all (text \"a\")))" "needs :inset"
+                            "(defn app [] (+ 1 (loop [i 0] (+ 1 (recur 1)))) nil)" "recur must be the last"
+                            "(defn app [] (loop [i 0] (when (< i 3) (recur 1)) 5) nil)" "recur must be the last"
+                            "(defn app [] (loop [i 0] (doseq [x [1]] (recur 1))) nil)" "recur must be the last"
+                            "(defn app [] (loop [i 0] (if true (recur) 1)) nil)" "recur needs 1 values, got 0"
+                            "(defn app [] (loop [i 0] (recur 1)) nil)" "never ends"
+                            "(defn app [] (loop [i 0] (if (< i 3) (recur 1.5) i)) nil)" "needs a whole number"
+                            "(defn app [] (let [[a b c] [1 2]] a) nil)" "has 3 names, but the vector has 2"
+                            "(defn app [] (let [[a & b] [1 2]] a) nil)" "is not supported"
+                            "(defn app [] (nth [1 2] 5 \"x\") nil)" "must have the type of the items"
+                            "(defn app [] (let [n 1] (pd.system/addMenuItem \"m\" (fn [] (println n)))) nil)" "in a later frame"
+                            "(def ^PduiWidget w (atom nil)) (defn app [] nil)" "cannot hold a PduiWidget"
                             "(defn app [] 5)" "app must return a widget"
                             "(defn go [] 1)" "needs (defn app"
                             "(defn app [] (text \"a\")" "EOF"}
@@ -179,6 +212,59 @@ int main(void) {
       (let [e (try (c-of source) nil (catch clojure.lang.ExceptionInfo e e))]
         (is (some-> e ex-message (str/includes? message)) (str "got: " (some-> e ex-message)))
         (is (:cljpd (ex-data e)))))))
+
+(deftest sdk-calls-are-valid-c
+  (let [{:keys [out exit]}
+        (run-c "(def ^PDMenuItem item (atom nil))
+                (def ^SDFile file (atom nil))
+                (def modes [\"easy\" \"hard\"])
+                (defn tapped [] (println \"tapped\"))
+                (defn ^SpriteCollisionResponseType bump [a b] (if (= a b) :bounce :overlap))
+                (defn app []
+                  (reset! item (pd.system/addMenuItem \"a\" tapped))
+                  (pd.system/addCheckmarkMenuItem \"b\" 1 (fn [] (println \"hi\")))
+                  (pd.system/addOptionsMenuItem \"c\" modes tapped)
+                  (pd.system/addOptionsMenuItem \"c\" [\"x\" \"y\"] tapped)
+                  (pd.system/setButtonCallback (fn [button down when] (println down when) 0) nil 5)
+                  (reset! file (pd.file/open \"log\" :append))
+                  (when @file (pd.file/write @file \"line\") (pd.file/close @file))
+                  (pd.graphics/drawText (str \"n\" 1) :utf-8-encoding 0 0)
+                  (let [s (pd.sprite/newSprite)]
+                    (pd.sprite/setCollisionResponseFunction s bump)
+                    (pd.sprite/setUpdateFunction s (fn [me] (pd.sprite/moveBy me 1 0)))
+                    (when (nil? (sprite-move s 1 2)) (println \"free\")))
+                  (let [{:keys [outx outy]} (pd.system/getAccelerometer)] (println outx outy))
+                  (println (parse-int \"42 apples\" 0) (parse-int \"x\" 7) (parse-int nil 8) (parse-float \"1.5\" 0))
+                  (text \"x\"))"
+               (let [file (str (fs/create-temp-file {:suffix ".c"}))]
+                 (spit file "#include \"pdui_test.h\"
+#include \"cljpd.h\"
+#include <stdio.h>
+static void print(const char* format, ...) {
+    va_list args;
+    va_start(args, format);
+    vprintf(format, args);
+    va_end(args);
+    putchar('\\n');
+}
+static long zero(void) { return 0; }
+int main(void) {
+    static void* zeros[256];
+    for (int i = 0; i < 256; i++) zeros[i] = (void*)zero;
+    pdui_fake_reset();
+    pdui_test_clear();
+    pdui_fake.system.logToConsole = print;
+    pdui_fake.system.addMenuItem = (void*)zero;
+    pdui_fake.system.setButtonCallback = (void*)zero;
+    pdui_fake.system.getAccelerometer = (void*)zero;
+    pdui_fake.api.sprite = (void*)zeros;
+    pdui_fake.api.file = (void*)zeros;
+    eventHandler(&pdui_fake.api, kEventInit, 0);
+    cljpd_build(&pdui_test_arena, NULL);
+}")
+                 file))]
+    (is (zero? exit))
+    (is (= "free\n0 0\n42 7 8 1.5\n" out))))
 
 (defn run [_]
   (let [{:keys [fail error]} (run-tests 'cljpd.all-tests)]
