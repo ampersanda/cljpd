@@ -1,7 +1,8 @@
 // Runs a compiled program: one tree per frame, with focus on the d-pad.
 
-#include "cljpd.h"
+#include "cljpd_internal.h"
 
+#include <ctype.h>
 #include <stdlib.h>
 
 #define ARENA_BYTES (128 * 1024)
@@ -142,6 +143,81 @@ bool cljpd_write_text(const char* path, const char* text) {
     files->unlink(path, 0);
 
     return files->rename(draft, path) == 0;
+}
+
+float cljpd_rand(void) {
+    static PduiRandom random;
+
+    if (random.state == 0)
+        random.state = cljpd_pd->system->getSecondsSinceEpoch(NULL) ^
+                       (cljpd_pd->system->getCurrentTimeMilliseconds() << 16) ^ 1u;
+    float value = pdui_randomf(&random, 0.0f, 1.0f);
+
+    return value < 1.0f ? value : 0.0f;
+}
+
+int cljpd_rand_int(int end) {
+    return (int)(cljpd_rand() * (float)end);
+}
+
+const char* cljpd_text_part(const char* text, int start, int end) {
+    int size = (int)cljpd_length(text);
+
+    if (start < 0 || end > size || start > end) {
+        cljpd_pd->system->error("%d to %d is outside a text of %d", start, end, size);
+
+        return "";
+    }
+
+    return pdui_arena_printf(cljpd_arena, "%.*s", end - start, text + start);
+}
+
+static const char* change_case(const char* text, int (*change)(int)) {
+    char* copy = text != NULL ? pdui_arena_alloc(cljpd_arena, strlen(text) + 1) : NULL;
+
+    if (copy != NULL)
+        for (size_t i = 0; i <= strlen(text); i++)
+            copy[i] = (char)((unsigned char)text[i] < 128 ? change(text[i]) : text[i]);
+
+    return copy;
+}
+
+const char* cljpd_text_upper(const char* text) {
+    return change_case(text, toupper);
+}
+
+const char* cljpd_text_lower(const char* text) {
+    return change_case(text, tolower);
+}
+
+const char* cljpd_text_trim(const char* text) {
+    int start = 0, end = (int)cljpd_length(text);
+
+    while (start < end && isspace((unsigned char)text[start]))
+        start++;
+
+    while (end > start && isspace((unsigned char)text[end - 1]))
+        end--;
+
+    return cljpd_text_part(text, start, end);
+}
+
+bool cljpd_text_blank(const char* text) {
+    return cljpd_length(cljpd_text_trim(text)) == 0;
+}
+
+bool cljpd_text_includes(const char* text, const char* part) {
+    return text != NULL && part != NULL && strstr(text, part) != NULL;
+}
+
+bool cljpd_text_starts(const char* text, const char* part) {
+    return text != NULL && part != NULL && strncmp(text, part, strlen(part)) == 0;
+}
+
+bool cljpd_text_ends(const char* text, const char* part) {
+    size_t size = cljpd_length(text), tail = cljpd_length(part);
+
+    return size >= tail && cljpd_same_text(text != NULL ? text + size - tail : NULL, part);
 }
 
 int cljpd_parse_int(const char* text, int other) {

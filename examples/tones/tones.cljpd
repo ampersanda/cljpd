@@ -1,0 +1,47 @@
+(ns tones
+  (:require [clojure.string :as str]))
+
+;; Three buttons play a synth, and the crank sets how much the tone wobbles.
+;; "lowest" plays the lowest of the last four notes.
+(def ^PDSynth synth (atom nil))
+(def ^PDSynthLFO wobble (atom nil))
+
+(def notes [{:label "do" :midi 60} {:label "mi" :midi 64} {:label "so" :midi 67}])
+
+(def played (atom ^{:max 4 :of 0} []))
+(def depth (atom 0.0))
+
+(defn start []
+  (reset! synth (pd.sound.synth/newSynth))
+  (pd.sound.synth/setWaveform @synth :triangle)
+  (pd.sound.synth/setReleaseTime @synth 0.3)
+  (reset! wobble (pd.sound.lfo/newLFO :sine))
+  (pd.sound.lfo/setRate @wobble 6)
+  (pd.sound.lfo/setDepth @wobble 0)
+  (pd.sound.synth/setFrequencyModulator @synth @wobble))
+
+(defn play [midi]
+  (pd.sound.synth/playMIDINote @synth midi 0.6 0.25 0))
+
+(defn tap [midi]
+  (play midi)
+  (swap! played #(take 4 (into [midi] %))))
+
+(defn lowest []
+  (play (nth (sort @played) 0 60)))
+
+(defn label [midi]
+  (:label (first (filter #(= midi (:midi %)) notes))))
+
+(defn app []
+  (when (nil? @synth) (start))
+  (swap! depth #(clampf (+ % (/ (crank) 3600)) 0 0.2))
+  (pd.sound.lfo/setDepth @wobble @depth)
+  (center
+    (column {:spacing 10 :cross-axis-alignment :center :main-axis-size :min}
+      (text (if (= 1 (pd.sound.synth/isPlaying @synth)) "playing" "quiet"))
+      (row {:spacing 8 :main-axis-size :min}
+        (for [{:keys [label midi]} notes]
+          (button {:on-press #(tap midi)} (padding-all 6 (text label))))
+        (button {:on-press lowest} (padding-all 6 (text "lowest"))))
+      (text (str "last: " (str/join " " (map label @played)))))))

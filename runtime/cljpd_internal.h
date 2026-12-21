@@ -33,6 +33,10 @@ static inline int cljpd_index(int i, int count) {
     return 0;
 }
 
+static inline int cljpd_between(int i, int low, int high) {
+    return i < low ? low : i > high ? high : i;
+}
+
 static inline bool cljpd_room(int count, int max) {
     if (count < max)
         return true;

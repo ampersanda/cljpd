@@ -46,7 +46,9 @@ once.
 - A callback is a function name, `(fn [] ...)` or `#(...)`. A callback can use
   the locals around the widget.
 - SDK functions are `(pd.system/getBatteryPercentage)`. The parts are
-  `pd.system`, `pd.graphics`, `pd.sprite`, `pd.file`, `pd.display` and `pd.sound`.
+  `pd.system`, `pd.graphics`, `pd.sprite`, `pd.file`, `pd.display`, `pd.sound`,
+  `pd.network` and `pd.scoreboards`, with the parts inside them, such as
+  `pd.sound.synth` and `pd.network.http`.
 - `(seconds)`, `(dt)`, `(crank)`, `(pressed? :a)` and `(held? :up)` come from
   the runtime. `(println ...)` writes to the console.
 
@@ -74,8 +76,23 @@ once.
 - A function that gives the SDK a constant needs its type:
   `(defn ^SpriteCollisionResponseType bump [a b] :bounce)`.
 
-`examples/catch` uses all of these. Not available yet: the parts inside
-`pd.sound` such as synths, listing files, JSON, network, scoreboards and Lua.
+`examples/catch` uses all of these.
+
+## Sound
+
+```clojure
+(def ^PDSynth synth (atom nil))
+
+(reset! synth (pd.sound.synth/newSynth))
+(pd.sound.synth/setWaveform @synth :sine)
+(pd.sound.synth/playNote @synth 440 0.5 0.2 0)  ; frequency, volume, seconds, when
+```
+
+`pd.sound.sampleplayer` and `pd.sound.fileplayer` play files. See `examples/tones`.
+
+Not available: `pd.json`, `pd.lua`, and functions that take a function without a
+name for its type in the SDK, such as `pd.file/listfiles`. Functions that fill a
+buffer, such as `pd.file/read`, have nothing to fill: use `read-text`.
 
 ## State
 
@@ -106,11 +123,23 @@ For the state of a widget, name the C struct:
 
 ## What works
 
-`def` `defn` `defmacro` `let` `if` `when` `cond` `case` `if-let` `when-let` `and`
-`or` `not` `do` `->` `->>` `loop` `recur` `doseq` `dotimes` `reduce` `for` `range` `count` `nth`
-`get` `get-in` `first` `peek` `last` `conj` `pop` `mapv` `filterv` `empty?` `str` `format`, arithmetic and comparisons, and
-`{:keys [...]}` and `[a b]` in `let`, `loop` and parameters. Functions need no type hints, except the
-return type of a function that calls itself: `(defn ^int fact [n] ...)`.
+- **Definitions:** `def` `defn` `defmacro` `let`, with `{:keys [...]}` and `[a b]`
+- **Choices:** `if` `when` `cond` `case` `if-let` `when-let` `if-some` `when-some`
+  `and` `or` `not` `do` `->` `->>` `as->` `cond->` `cond->>` `some->` `some->>` `doto`
+- **Loops:** `loop` `recur` `while` `doseq` `dotimes` `reduce` `for` `range`
+- **Vectors:** `count` `nth` `get` `first` `second` `last` `peek` `rest` `take` `drop`
+  `subvec` `conj` `pop` `into` `concat` `reverse` `sort` `sort-by` `map` `mapv`
+  `map-indexed` `filter` `filterv` `remove` `some` `every?` `not-any?` `empty?`
+  `contains?` `repeat` `rand-nth` `apply`
+- **Maps:** `assoc` `assoc-in` `update` `update-in` `get-in` `merge` `dissoc` `select-keys`
+- **Text:** `str` `format` `subs` `name` `count`, and from `clojure.string`: `join`
+  `upper-case` `lower-case` `trim` `blank?` `includes?` `starts-with?` `ends-with?`
+- **Numbers:** arithmetic, comparisons, `=` on anything, `compare`, `rand` `rand-int`,
+  `bit-and` and the like, and `Math/sin` `cos` `tan` `atan2` `sqrt` `pow` `floor` `ceil`
+  `round` `PI`
+
+Functions need no type hints, except the return type of a function that calls
+itself: `(defn ^int fact [n] ...)`.
 
 ## How this differs from Clojure
 
@@ -121,13 +150,20 @@ There is no garbage collector, so:
 - Each `swap!` copies the whole map. Keep big vectors in atoms of their own.
 - Text from `str` and `format` lives for one frame, so an atom cannot hold such
   text. Store the parts, and build the text in `app`.
-- Functions are callbacks, not values. `map` only works among children;
-  use `mapv` and `filterv` for vectors.
-- There is no lazy sequence or REPL.
+- Functions are callbacks, not values. A function takes a fixed number of
+  arguments.
+- There is no lazy sequence or REPL. `map`, `filter`, `take` and `sort` give
+  vectors, so `conj` adds at the end of what they return.
+- Outside a loop, the numbers of `range` and `repeat` must be written out.
+- A program is one file.
 
 Some results differ too:
 
-- `and` and `or` return true or false, not one of their values.
+- `and` and `or` return one of their values for text and pointers, and true or
+  false for anything else. So does `some`: true or false, not the value.
+- `when` without a match has no value around a number or a map, as C has no nil
+  for those.
+- Text is counted in bytes, and only a-z change case.
 - `(/ 1 2)` is `0.5`, because there are no ratios.
 - A number as a condition is an error. In Clojure `0` is true, and in C false.
 - An index outside a vector stops the game with a message, unless `nth` or `get`

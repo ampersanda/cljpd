@@ -77,7 +77,14 @@
 (defn- widget? [t] (= t "PduiWidget*"))
 (defn- sdk-pointer?
   "Sprites, bitmaps, files and so on live until the program frees them. Widgets live for one frame."
-  [t] (and (pointer? t) (boolean (re-find #"^(LCD|PD|SDFile)" t))))
+  [t] (contains? (:pointers *api*) t))
+
+(def ^:private parents
+  "The SDK takes these in place of the first one, after a cast."
+  {"SoundSource*" #{"FilePlayer*" "SamplePlayer*" "PDSynth*" "PDSynthInstrument*" "DelayLineTap*"}
+   "PDSynthSignalValue*" #{"PDSynthSignal*" "PDSynthLFO*" "PDSynthEnvelope*" "ControlSignal*"}
+   "PDSynthSignal*" #{"PDSynthLFO*" "PDSynthEnvelope*"}
+   "SoundEffect*" #{"TwoPoleFilter*" "OnePoleFilter*" "BitCrusher*" "RingModulator*" "Overdrive*" "DelayLine*"}})
 
 (defn- list-type? [t] (and (vector? t) (= :list (first t))))
 (defn- items? [t] (and (vector? t) (contains? #{:vec :list} (first t))))
@@ -147,6 +154,12 @@
     (and (text-param? want) (text? t)) c
     (and (= t "nil") (or (pointer? want) (text? want) (text-param? want))) "NULL"
     (and (= want "void*") (pointer? t)) c
+    (contains? (parents want) t) (str "(" want ")(" c ")")
+    (and (list-type? want) (items? t) (= (second want) (second t)))
+    (let [from (unique "from"), to (unique "list"), i (unique "i")]
+      (str "({ " (c-type t) " " from " = " c "; " (c-type want) " " to " = { 0 }; for (int " i " = 0; " i " < "
+           (size {:c from :t t}) "; " i "++) if (cljpd_room(" i ", " (nth want 2) ")) " to ".v[" to ".count++] = "
+           from ".v[" i "]; " to "; })"))
     :else (fail "needs " (type-name want) ", got " (type-name t))))
 
 (defn- coerce [form want env]
@@ -416,7 +429,7 @@
         code (binding [*captured* captured]
                (coerce (cons 'do forms) ret inner))
         struct (str "struct " c "_env")
-        _ (when (and (seq @captured) (str/ends-with? type "*"))
+        _ (when (and (seq @captured) (get-in *api* [:callbacks type :later]))
             (fail "the Playdate calls this function in a later frame, when the local "
                   (str/join ", " (keys @captured)) " is gone: use an atom"))
         head (str "static " ret " " c "("
@@ -467,14 +480,34 @@
     (when (and (list-type? t) (not place)) (fail "give this vector a name with let or def first"))
     [(str c ".v") (size items)]))
 
+(defn- sdk-vector-arg
+  "Like vector-arg, with code that comes before the call. Numbers of another size, such
+  as uint16_t, are copied."
+  [form type env]
+  (let [{item :t} (update (ex form env nil) :t #(when (items? %) (second %)))
+        c-item (subs type 0 (dec (count type)))
+        [items n] (vector-arg form env)]
+    (cond
+      (or (= c-item item) (and (text? item) (= c-item "const char*"))) [(str "(" type ")" items) n]
+      (and (= "int" item) (re-matches #"u?int\d+_t" c-item))
+      (let [numbers (unique "numbers"), i (unique "i"), max (nth (:t (ex form env nil)) 2)]
+        [numbers n (str c-item " " numbers "[" max "]; for (int " i " = 0; " i " < " n "; " i "++) " numbers "[" i "] = ("
+                        c-item ")" items "[" i "]; ")])
+      :else (fail "needs a vector of " c-item ", got " (type-name item)))))
+
+(defn- type-only
+  "Runs `f` for the type it finds, without keeping the code it generated."
+  [f]
+  (let [before @*state*]
+    (binding [*captured* (when *captured* (atom {}))]
+      (let [t (f)]
+        (reset! *state* before)
+        t))))
+
 (defn- arg-type
   "The type of an argument, without keeping what compiling it generated."
   [form env]
-  (let [before @*state*]
-    (binding [*captured* (when *captured* (atom {}))]
-      (let [t (:t (ex form env nil))]
-        (reset! *state* before)
-        t))))
+  (type-only #(:t (ex form env nil))))
 
 (defn- call-c*
   "Calls a C function. A map in front gives arguments by name, and the fields of
@@ -516,12 +549,15 @@
             (let [{b :before a :args} (children args env)]
               (recur (rest more) [] (into out a) (str before b) capture))
 
-            (and (str/ends-with? type "*") (re-find #"^count$|Count$" (:name (first more) "")) (or given? (seq args)))
-            (let [[items n] (vector-arg value env)]
-              (recur (rest more) args' (conj out (str (when (sdk? c) (str "(" type ")")) items) n) before capture))
+            (and (str/ends-with? type "*") (= "int" (:type (first more)))
+                 (re-find #"^count$|Count$" (:name (first more))) (or given? (seq args)))
+            (let [[items n code] (if (sdk? c) (sdk-vector-arg value type env) (vector-arg value env))]
+              (recur (rest more) args' (conj out items n) (if code (str before code) before) capture))
 
             ;; Text as bytes and a length: the length needs no argument.
-            (and (= type "void*") (= "len" (:name (first more))) (seq args) (text? (arg-type value env)))
+            (and (sdk? c) (#{"void*" "const char*"} type) (re-find #"^const" (:raw p ""))
+                 (#{"len" "length" "headerlen" "bodylen"} (:name (first more))) (seq args)
+                 (or (nil? value) (text? (arg-type value env))))
             (let [text (unique "text")]
               (recur (rest more) args' (conj out text (str "cljpd_length(" text ")"))
                      (str before "const char* " text " = " (:c (ex value env nil)) "; ") capture))
@@ -625,6 +661,7 @@
       (= t "float") ["%g" (str "(double)(" c ")")]
       (= t "bool") ["%s" (str "(" c " ? \"true\" : \"false\")")]
       (= t "nil") ["" nil]
+      (= t "kw") [":%s" (str "KW_NAMES[" c "]")]
       :else (fail "str cannot show " (type-name t)))))
 
 (defn- printf [parts]
@@ -688,9 +725,10 @@
   "Calls a function form on a value that is already compiled."
   [f value args env]
   (let [sym (gensym "value")]
-    (if (fn-form? f)
-      (compile-let (vec (interleave (second f) (cons sym args))) (drop 2 f) (assoc env sym value) nil)
-      (ex (if (keyword? f) (list f sym) (list* f sym args)) (assoc env sym value) nil))))
+    (cond
+      (fn-form? f) (compile-let (vec (interleave (second f) (cons sym args))) (drop 2 f) (assoc env sym value) nil)
+      (or (keyword? f) (set? f) (symbol? f)) (ex (list* f sym args) (assoc env sym value) nil)
+      :else (fail "needs a function, got " (pr-str f)))))
 
 (defn- arithmetic [op forms env]
   (let [values (doall (map #(ex % env nil) forms))]
@@ -701,17 +739,39 @@
                (str/join (str " " op " ") (map #(convert % t) values)) ")")
        :t t})))
 
+(defn- same
+  "C that is true where Clojure's = is, for two places in C."
+  [x tx y ty]
+  (let [t (unify tx ty)]
+    (cond
+      (text? t) (str "cljpd_same_text(" x ", " y ")")
+      (or (number? t) (pointer? t) (#{"bool" "kw" "nil"} t)) (str "(" x " == " y ")")
+
+      (and (items? tx) (items? ty))
+      (let [r (unique "same"), i (unique "i")]
+        (str "({ bool " r " = " (size {:c x :t tx}) " == " (size {:c y :t ty}) "; for (int " i " = 0; " r " && "
+             i " < " (size {:c x :t tx}) "; " i "++) " r " = "
+             (same (str x ".v[" i "]") (second tx) (str y ".v[" i "]") (second ty)) "; " r "; })"))
+
+      (and (vector? tx) (vector? ty) (= :map (first tx) (first ty)))
+      (let [a (fields tx), b (fields ty)]
+        (if (= (set (keys a)) (set (keys b)))
+          (str "(" (str/join " && " (cons "true" (for [[k t] a]
+                                                    (same (str x "." (field-c k)) t (str y "." (field-c k)) (b k)))))
+               ")")
+          "false"))
+
+      :else (fail "= cannot compare " (type-name tx) " and " (type-name ty)))))
+
 (defn- compare-all [op forms env]
   (let [values (doall (map #(ex % env nil) forms))
         locals (map (fn [_] (unique "x")) values)
         pair (fn [[a x] [b y]]
-               (let [t (unify (:t a) (:t b))]
-                 (cond
-                   (and (= op '=) (text? t)) (str "cljpd_same_text(" x ", " y ")")
-                   (or (number? t) (and (= op '=) (or (pointer? t) (#{"bool" "kw"} t))))
-                   (str x " " (if (= op '=) "==" op) " " y)
-                   :else (fail op " cannot compare " (type-name (:t a)) " and " (type-name (:t b))))))]
-    (if (= 2 (count values))
+               (cond
+                 (= op '=) (same x (:t a) y (:t b))
+                 (number? (unify (:t a) (:t b))) (str x " " op " " y)
+                 :else (fail op " cannot compare " (type-name (:t a)) " and " (type-name (:t b)))))]
+    (if (and (= 2 (count values)) (not-any? (comp vector? :t) values))
       {:c (str "(" (apply pair (map #(vector % (:c %)) values)) ")") :t "bool"}
       {:c (str "({ " (str/join (map #(str (c-type (:t %1)) " " %2 " = " (:c %1) "; ") values locals))
                (str/join " && " (map pair (map vector values locals) (rest (map vector values locals)))) "; })")
@@ -738,6 +798,10 @@
       (or (= want "void") (= "void" (:t a)) (= "void" (:t b)))
       {:c (str "({ if (!!(" c ")) { (void)(" (:c a) "); } else { (void)(" (:c b) "); } })") :t "void"}
 
+      ;; Nothing can be both a number and nil, so a `when` around one has no value.
+      (and (not (unify (:t a) (:t b))) (some #{"nil"} [(:t a) (:t b)]))
+      {:c (str "({ if (!!(" c ")) { (void)(" (:c a) "); } else { (void)(" (:c b) "); } })") :t "void"}
+
       :else
       (let [t (or (unify (:t a) (:t b))
                   (fail "both sides of if must have one type, got "
@@ -750,11 +814,21 @@
 
 (defn- compile-swap [[target f & args] env]
   (let [a (atom-of target)
-        {:keys [t] :as value} (apply-form f a args env)]
-    {:c (str "(" (:c a) " = " (convert value (:t a)) ")") :t t}))
+        value (apply-form f a args env)]
+    {:c (str "(" (:c a) " = " (convert value (:t a)) ")") :t (:t a)}))
 
 (defn- compile-reduce [[f init coll] env]
-  (let [acc (unique "acc"), sym (gensym "acc"), item (gensym "item")
+  (let [init-type (arg-type init env)
+        ;; From 0 over floats, the total is a float.
+        item (gensym "item"), acc (gensym "acc")
+        step-type (when (= "int" init-type)
+                    (type-only
+                     #(let [t (atom nil)]
+                        (loops [item coll] (assoc env acc {:c "acc" :t "int"})
+                               (fn [env] (reset! t (:t (apply-form f (env acc) [item] env))) ""))
+                        @t)))
+        init (if (= "float" step-type) (list 'float init) init)
+        acc (unique "acc"), sym (gensym "acc"), item (gensym "item")
         start (let [s (ex init env nil)] (if (text? (:t s)) (assoc s :t "tmp") s))
         env (assoc env sym {:c acc :t (:t start)})
         step (fn [env] (str acc " = " (convert (apply-form f (env sym) [item] env) (:t start)) "; "))]
@@ -788,23 +862,27 @@
     {:c (str "({ " (c-type t) " " xs " = " (:c value) "; " xs ".v[cljpd_index(" n " - 1, " n ")]; })")
      :t (second t)}))
 
-(defn- compile-filterv [[f coll] env]
+(defn- compile-filterv [keep? [f coll] env]
   (let [{:keys [c t]} (ex coll env nil)
         _ (need-items t "filterv")
         out-type [:list (second t) (nth t 2)]
         xs (unique "items"), out (unique "kept"), i (unique "i"), x (unique "item")]
     {:c (str "({ " (c-type t) " " xs " = " c "; " (c-type out-type) " " out " = { 0 }; "
              "for (int " i " = 0; " i " < " (size {:c xs :t t}) "; " i "++) { "
-             (c-type (second t)) " " x " = " xs ".v[" i "]; if ("
+             (c-type (second t)) " " x " = " xs ".v[" i "]; if (" (if keep? "!!" "!") "("
              (truth (apply-form f {:c x :t (second t) :place true} [] env))
-             ") " out ".v[" out ".count++] = " x "; } " out "; })")
+             ")) " out ".v[" out ".count++] = " x "; } " out "; })")
      :t out-type}))
 
-(defn- compile-mapv [[f coll] env]
+(defn- compile-mapv [indexed? [f coll & more] env]
+  (when more (fail "mapv takes one vector"))
   (let [{:keys [c t]} (ex coll env nil)
         _ (need-items t "mapv")
         xs (unique "items"), out (unique "mapped"), i (unique "i"), x (unique "item")
-        value (apply-form f {:c x :t (second t) :place true} [] env)
+        item {:c x :t (second t) :place true}
+        value (if indexed?
+                (let [sym (gensym "item")] (apply-form f {:c i :t "int" :place true} [sym] (assoc env sym item)))
+                (apply-form f item [] env))
         out-type (assoc t 1 (:t value))]
     (when (#{"void" "nil"} (:t value)) (fail "mapv needs a function that returns a value"))
     {:c (str "({ " (c-type t) " " xs " = " c "; " (c-type out-type) " " out " = { 0 }; "
@@ -812,6 +890,186 @@
              (c-type (second t)) " " x " = " xs ".v[" i "]; " out ".v[" i "] = " (:c value) "; } "
              (when (list-type? t) (str out ".count = " xs ".count; ")) out "; })")
      :t out-type}))
+
+;; Clojure gives a sequence for many of these. Here all of them give a vector.
+
+(defn- compile-any
+  "some, every? and their opposites, as true or false."
+  [op [f coll] env]
+  (let [{:keys [c t]} (ex coll env nil)
+        _ (need-items t op)
+        xs (unique "items"), i (unique "i"), x (unique "item"), found (unique "found")
+        every? (#{'every? 'not-every?} op)]
+    {:c (str "({ " (c-type t) " " xs " = " c "; bool " found " = false; for (int " i " = 0; !" found " && " i " < "
+             (size {:c xs :t t}) "; " i "++) { " (c-type (second t)) " " x " = " xs ".v[" i "]; " found " = "
+             (if every? "!" "") "(" (truth (apply-form f {:c x :t (second t) :place true} [] env)) "); } "
+             (if (#{'some 'not-every?} op) "" "!") found "; })")
+     :t "bool"}))
+
+(defn- compile-slice
+  "The items between two indexes, which come from the C name of the size."
+  [{:keys [c t]} what bounds]
+  (need-items t what)
+  (let [xs (unique "items"), out (unique "slice"), n (unique "n"), i (unique "i"), end (unique "end")
+        out-type [:list (second t) (nth t 2)]
+        [from to] (bounds n)]
+    {:c (str "({ " (c-type t) " " xs " = " c "; " (c-type out-type) " " out " = { 0 }; const int " n " = "
+             (size {:c xs :t t}) "; for (int " i " = " from ", " end " = " to "; " i " < " end "; " i "++) "
+             out ".v[" out ".count++] = " xs ".v[" i "]; " out "; })")
+     :t out-type}))
+
+(defn- compile-reverse [{:keys [c t]}]
+  (need-items t "reverse")
+  (let [xs (unique "items"), out (unique "reversed"), i (unique "i"), n (size {:c xs :t t})]
+    {:c (str "({ " (c-type t) " " xs " = " c ", " out " = " xs "; for (int " i " = 0; " i " < " n "; " i "++) "
+             out ".v[" i "] = " xs ".v[" n " - 1 - " i "]; " out "; })")
+     :t t}))
+
+(defn- append
+  "All items of `a` and then of `b`, as a vector of `out-type`."
+  [a b [_ item max :as out-type]]
+  (let [out (unique "all")
+        part (fn [{:keys [c t]}]
+               (let [xs (unique "items"), i (unique "i")]
+                 (str "{ " (c-type t) " " xs " = " c "; for (int " i " = 0; " i " < " (size {:c xs :t t}) "; " i "++) if (cljpd_room("
+                      out ".count, " max ")) " out ".v[" out ".count++] = "
+                      (convert {:c (str xs ".v[" i "]") :t (second t)} item) "; } ")))]
+    {:c (str "({ " (c-type out-type) " " out " = { 0 }; " (part a) (part b) out "; })") :t out-type}))
+
+(defn- compile-concat [values]
+  (reduce (fn [a b]
+            (need-items (:t a) "concat")
+            (need-items (:t b) "concat")
+            (append a b [:list (or (unify (second (:t a)) (second (:t b))) (fail "the items of a vector must have one type"))
+                         (+ (nth (:t a) 2) (nth (:t b) 2))]))
+          values))
+
+(defn- compile-into [[to from :as args] env]
+  (when (not= 2 (count args)) (fail "into needs a vector and the items to add"))
+  (let [b (ex from env nil)]
+    (need-items (:t b) "into")
+    (if (and (= [] to) (nil? (:of (meta to))))
+      {:c (convert b (assoc (:t b) 0 :list)) :t (assoc (:t b) 0 :list)}
+      (let [{t :t :as a} (ex to env nil)]
+        (if (list-type? t) (append a b t) (compile-concat [a b]))))))
+
+(defn- order
+  "C that is below, equal to or above 0, like Clojure's compare."
+  [a b]
+  (let [t (unify (:t a) (:t b))]
+    (cond
+      (text? t) (str "strcmp(" (:c a) ", " (:c b) ")")
+      (number? t) (let [x (unique "x"), y (unique "y")]
+                    (str "({ " t " " x " = " (:c a) ", " y " = " (:c b) "; (" x " > " y ") - (" x " < " y "); })"))
+      :else (fail "cannot order " (type-name (:t a)) " and " (type-name (:t b))))))
+
+(defn- compile-sort
+  "ponytail: an insertion sort, which keeps equal items in order. Fine for the short
+  vectors of a game; use a merge sort when one holds more than a few hundred items."
+  [key-fn by coll env]
+  (let [{:keys [c t]} (ex coll env nil)
+        _ (need-items t "sort")
+        xs (unique "sorted"), i (unique "i"), j (unique "j"), x (unique "item")
+        key-of (fn [c] (let [item {:c c :t (second t) :place true}] (if key-fn (apply-form key-fn item [] env) item)))
+        a (key-of x), b (key-of (str xs ".v[" j " - 1]"))
+        before (if (contains? '#{nil compare} by)
+                 (str (order a b) " < 0")
+                 (let [sym (gensym "other")
+                       {:keys [c t] :as r} (apply-form by a [sym] (assoc env sym b))]
+                   (if (= t "int") (str c " < 0") (truth r))))]
+    {:c (str "({ " (c-type t) " " xs " = " c "; for (int " i " = 1; " i " < " (size {:c xs :t t}) "; " i "++) { "
+             (c-type (second t)) " " x " = " xs ".v[" i "]; int " j " = " i "; while (" j " > 0 && (" before ")) { "
+             xs ".v[" j "] = " xs ".v[" j " - 1]; " j "--; } " xs ".v[" j "] = " x "; } " xs "; })")
+     :t t}))
+
+(defn- need-map [t what]
+  (when-not (and (vector? t) (= :map (first t))) (fail what " needs a map, got " (type-name t))))
+
+(defn- compile-merge [values]
+  (reduce (fn [a b]
+            (need-map (:t a) "merge")
+            (need-map (:t b) "merge")
+            (let [x (unique "a"), y (unique "b"), fa (fields (:t a)), fb (fields (:t b))
+                  ks (sort-by str (distinct (concat (keys fa) (keys fb))))
+                  types (into {} (for [k ks] [k (if (and (fa k) (fb k))
+                                                  (or (unify (fa k) (fb k)) (fail "merge changes the type of " k))
+                                                  (or (fa k) (fb k)))]))
+                  t [:map (vec (for [k ks] [k (types k)]))]]
+              {:c (str "({ " (c-type (:t a)) " " x " = " (:c a) "; " (c-type (:t b)) " " y " = " (:c b) "; (void)" x "; ("
+                       (c-type t) "){ "
+                       (str/join ", " (for [k ks :let [from (if (fb k) y x)]]
+                                        (str "." (field-c k) " = "
+                                             (convert {:c (str from "." (field-c k)) :t (or (fb k) (fa k))} (types k)))))
+                       " }; })")
+               :t t}))
+          values))
+
+(defn- compile-select [{:keys [c t]} what keep?]
+  (need-map t what)
+  (let [m (unique "map"), kept (vec (filter (comp keep? first) (second t)))]
+    (when (empty? kept) (fail what " leaves no keys"))
+    {:c (str "({ " (c-type t) " " m " = " c "; (" (c-type [:map kept]) "){ "
+             (str/join ", " (for [[k] kept] (str "." (field-c k) " = " m "." (field-c k)))) " }; })")
+     :t [:map kept]}))
+
+(defn- compile-logic
+  "`and` and `or`. Text and pointers can be nil, so there they give one of the values."
+  [op forms env]
+  (let [values (doall (map #(ex % env nil) forms))
+        nullable? #(or (pointer? %) (text? %) (= "nil" %))
+        t (when (seq values) (reduce #(when %1 (unify %1 %2)) (map :t values)))]
+    (cond
+      (empty? values) (if (= op 'and) {:c "true" :t "bool"} {:c "NULL" :t "nil"})
+      (and t (not= t "bool") (every? nullable? (map :t (butlast values))))
+      {:c (reduce (fn [more v]
+                    (let [x (unique "x")]
+                      (str "({ " (c-type t) " " x " = " (convert v t) "; " x (if (= op 'or) " != " " == ") "NULL ? " x
+                           " : " more "; })")))
+                  (convert (last values) t) (reverse (butlast values)))
+       :t t}
+      :else {:c (str "(" (str/join (if (= op 'and) " && " " || ") (map truth values)) ")") :t "bool"})))
+
+(defn- compile-join [[separator coll] env]
+  (let [{:keys [c t]} (ex coll env nil)
+        _ (need-items t "join")
+        xs (unique "items"), i (unique "i"), out (unique "joined"), item (gensym "item")
+        piece (printf [["%s" out] ["%s" (str "(" i " > 0 ? " (coerce separator "tmp" env) " : \"\")")]
+                       (text-of item (assoc env item {:c (str xs ".v[" i "]") :t (second t) :place true}))])]
+    {:c (str "({ " (c-type t) " " xs " = " c "; const char* " out " = \"\"; for (int " i " = 0; " i " < "
+             (size {:c xs :t t}) "; " i "++) " out " = " (:c piece) "; " out "; })")
+     :t "tmp"}))
+
+(defn- rewrite
+  "Functions that are a few others together, as those others."
+  [op [a b c :as args] env]
+  (let [v (gensym "v")]
+    (case op
+      reduce (if (contains? '#{+ *} a)
+               (list 'reduce a (if (= a '+) 0 1) b)
+               (list 'let [v b] (list 'reduce a (list 'nth v 0) (list 'rest v))))
+      apply (let [f (first args), before (butlast (rest args)), xs (last args)]
+              (cond
+                (= f 'str) (list 'str (cons 'str before) (list 'clojure.string/join "" xs))
+                (and (contains? '#{+ * min max} f) (empty? before)) (list 'reduce f xs)
+                (contains? '#{+ * min max} f) (list 'reduce f (cons f before) xs)
+                :else (let [t (arg-type xs env)]
+                        (when-not (and (items? t) (= :vec (first t)))
+                          (fail "apply with " f " needs a vector of a fixed size"))
+                        (list 'let [v xs] (concat [f] before (map #(list 'nth v %) (range (nth t 2))))))))
+      contains? (if (set? a)
+                  (list 'let [v b] (cons 'or (cons false (map #(list '= v %) a))))
+                  (let [t (arg-type a env)]
+                    (cond
+                      (items? t) (list 'let [v b] (list '< -1 v (list 'count a)))
+                      (fields t) (contains? (fields t) b)
+                      :else (fail "contains? needs a map, a set or a vector, got " (type-name t)))))
+      repeat (do (when-not (nat-int? a) (fail "repeat needs a number that is written out"))
+                 (list 'let [v b] (vec (repeat a v))))
+      range (do (when-not (and (seq args) (every? int? args))
+                  (fail "outside a loop, range needs numbers that are written out"))
+                (with-meta (vec (apply range args)) {:of 0 :max (max 1 (count (apply range args)))}))
+      rand-nth (list 'let [v a] (list 'nth v (list 'rand-int (list 'count v))))
+      subs (list 'let [v a] (list 'text-part v b (or c (list 'count v)))))))
 
 (defn- pairs [forms]
   (map (fn [[k v]] [[k] v]) (partition 2 forms)))
@@ -827,10 +1085,23 @@
       do (body args env want)
       (let let*) (compile-let (first args) (rest args) env want)
       if (compile-if args env want)
-      and {:c (str "(" (str/join " && " (map #(condition % env) args)) ")") :t "bool"}
-      or {:c (str "(" (str/join " || " (map #(condition % env) args)) ")") :t "bool"}
+      (and or) (compile-logic op args env)
       not {:c (str "!" (condition (first args) env)) :t "bool"}
-      nil? {:c (str "(" (convert (one) "void*") " == NULL)") :t "bool"}
+      nil? (let [{:keys [c t] :as value} (one)]
+             {:c (if (or (pointer? t) (text? t) (= "nil" t))
+                   (str "(" (convert (if (text? t) (assoc value :t "void*") value) "void*") " == NULL)")
+                   (str "((void)(" c "), false)"))
+              :t "bool"})
+      some? {:c (str "!" (:c (special 'nil? args env nil))) :t "bool"}
+      identity (one)
+      boolean {:c (condition (first args) env) :t "bool"}
+      (bit-and bit-or bit-xor bit-shift-left bit-shift-right)
+      {:c (str "(" (str/join ('{bit-and " & " bit-or " | " bit-xor " ^ " bit-shift-left " << " bit-shift-right " >> "} op)
+                             (map #(coerce % "int" env) args)) ")")
+       :t "int"}
+      bit-not {:c (str "(~" (coerce (first args) "int" env) ")") :t "int"}
+      compare {:c (order (one) (ex (second args) env nil)) :t "int"}
+      rand (when (seq args) {:c (str "(cljpd_rand() * " (coerce (first args) "float" env) ")") :t "float"})
       (+ - * /) (arithmetic op args env)
       inc (arithmetic '+ [(first args) 1] env)
       dec (arithmetic '- [(first args) 1] env)
@@ -849,7 +1120,9 @@
       (min max) (extreme op args env)
       abs (extreme 'max [(first args) (list '- (first args))] env)
       int {:c (str "(int)(" (:c (one)) ")") :t "int"}
-      float {:c (coerce (first args) "float" env) :t "float"}
+      (float double) {:c (coerce (first args) "float" env) :t "float"}
+      name {:c (str "KW_NAMES[" (coerce (first args) "kw" env) "]") :t "str"}
+      clojure.string/join (compile-join (if (next args) args (cons "" args)) env)
       str (printf (map #(text-of % env) args))
       format (let [values (doall (map #(ex % env nil) (rest args)))]
                {:c (str "pdui_arena_printf(cljpd_arena, " (c-string (first args))
@@ -872,15 +1145,38 @@
       get-in (path (one) (second args) env)
       first (path (one) [0] env)
       count (let [{:keys [c t] :as value} (one)]
-              (need-items t "count")
-              {:c (if (list-type? t) (str "(" c ").count") (size value)) :t "int"})
+              (when-not (text? t) (need-items t "count"))
+              {:c (if (text? t) (str "(int)cljpd_length(" c ")") (if (list-type? t) (str "(" c ").count") (size value))) :t "int"})
       empty? {:c (str "(" (:c (special 'count args env nil)) " == 0)") :t "bool"}
       conj (compile-conj args env)
       pop (compile-pop (one))
       (peek last) (compile-peek (one))
-      filterv (compile-filterv args env)
-      mapv (compile-mapv args env)
-      reduce (compile-reduce args env)
+      (filterv filter) (compile-filterv true args env)
+      remove (compile-filterv false args env)
+      (mapv map) (compile-mapv false args env)
+      map-indexed (compile-mapv true args env)
+      (some every? not-any? not-every?) (compile-any op args env)
+      second (path (one) [1] env)
+      vec (one)
+      rest (compile-slice (one) op (fn [n] ["1" n]))
+      (take drop) (let [k (coerce (first args) "int" env)
+                        k #(str "cljpd_between(" k ", 0, " % ")")]
+                    (compile-slice (ex (second args) env nil) op
+                                   (fn [n] (if (= op 'take) ["0" (k n)] [(k n) n]))))
+      subvec (let [[_ from to] args]
+               (compile-slice (one) op
+                              (fn [n] [(str "cljpd_index(" (coerce from "int" env) ", " n " + 1)")
+                                       (if to (str "cljpd_index(" (coerce to "int" env) ", " n " + 1)") n)])))
+      reverse (compile-reverse (one))
+      concat (compile-concat (doall (map #(ex % env nil) args)))
+      into (compile-into args env)
+      sort (compile-sort nil (when (next args) (first args)) (last args) env)
+      sort-by (compile-sort (first args) (when (= 3 (count args)) (second args)) (last args) env)
+      merge (compile-merge (doall (map #(ex % env nil) args)))
+      dissoc (compile-select (one) op (complement (set (rest args))))
+      select-keys (compile-select (one) op (set (second args)))
+      (apply contains? repeat range rand-nth subs) (ex (rewrite op args env) env want)
+      reduce (if (= 2 (count args)) (ex (rewrite op args env) env want) (compile-reduce args env))
       doseq {:c (str "({ " (loops (first args) env #(str (coerce (cons 'do (rest args)) "void" %) "; ")) "})") :t "void"}
       dotimes (let [[[i n] & forms] args] (special 'doseq (cons [i (list 'range n)] forms) env want))
       case (let [[value & clauses] args, sym (gensym "case")]
@@ -893,24 +1189,42 @@
                                  (fail "case needs a value for when nothing matches, as its last form"))
                                (reverse (partition 2 clauses))))
                  env want))
-      (for map map-indexed) (fail op " works among the children of a widget. For a vector, use mapv")
-      (filter remove) (fail "use filterv, which gives a vector")
+      for (fail "for works among the children of a widget. For a vector, use mapv")
       (fn fn*) (fail "a function can only be a callback, such as :on-press")
       loop (compile-loop (first args) (rest args) env want)
       recur (compile-recur args env)
       nil)))
 
-(def ^:private clojure-macros '#{when when-not if-not cond -> ->> if-let when-let as->})
+(def ^:private clojure-macros
+  '#{when when-not if-not cond -> ->> if-let when-let as-> cond-> cond->> some-> some->> if-some when-some doto while})
+
+(def ^:private host-functions
+  "The functions of Clojure's libraries that have one of ours, or one of C."
+  (merge
+   (into {} (for [[f c] '{upper-case text-upper, lower-case text-lower, trim text-trim, blank? text-blank
+                          includes? text-includes, starts-with? text-starts, ends-with? text-ends}]
+              [(symbol "clojure.string" (name f)) (str c)]))
+   (into {} (for [[f c] '{sin sinf, cos cosf, tan tanf, asin asinf, acos acosf, atan atanf, sqrt sqrtf, exp expf
+                          log logf, floor floorf, ceil ceilf, abs fabsf}]
+              [(symbol "Math" (name f)) {:c (str c) :ret "float" :params [{:type "float" :name "x"}]}]))
+   (into {} (for [[f c] '{pow powf, atan2 atan2f}]
+              [(symbol "Math" (name f)) {:c (str c) :ret "float" :params [{:type "float" :name "x"} {:type "float" :name "y"}]}]))
+   {'Math/round {:c "(int)lroundf" :ret "int" :params [{:type "float" :name "x"}]}}))
 
 (def ^:private tail-forms "Where the last form can be a recur." (into '#{do let let* if case loop recur} clojure-macros))
 
 (defn- plain [sym]
-  (if (= "clojure.core" (namespace sym)) (symbol (name sym)) sym))
+  (let [ns (get-in @*state* [:aliases (namespace sym)] (namespace sym))]
+    (cond
+      (= "clojure.core" ns) (symbol (name sym))
+      ns (symbol ns (name sym))
+      :else sym)))
 
 (defn- compile-call* [op args env want]
   (cond
     (and (keyword? op) (next args)) (path-or (ex (first args) env nil) op (second args) env)
     (keyword? op) (path (ex (first args) env nil) [op] env)
+    (set? op) (ex (list 'contains? op (first args)) env want)
     (not (symbol? op)) (fail "cannot call " (pr-str op))
     (env op) (fail op " is a local value, not a function")
     (get-in @*state* [:macros op]) (ex (apply (get-in @*state* [:macros op]) args) env want)
@@ -918,7 +1232,8 @@
     (clojure-macros op) (ex (macroexpand-1 (cons (symbol "clojure.core" (name op)) args)) env want)
     :else
     (or (special op args env want)
-        (when-let [f (get-in *api* [:functions (str/replace (str op) #"[?!]$" "")])]
+        (when-let [f (let [f (host-functions op (str/replace (str op) #"[?!]$" ""))]
+                       (if (map? f) f (get-in *api* [:functions f])))]
           (call-c f args env))
         (fail "there is no function " op))))
 
@@ -944,6 +1259,7 @@
                                 (fail form " is not one of " (str/join " " (sort (keys constants)))))
                          :t want}
                         {:c (keyword-id form) :t "kw"})
+      (= 'Math/PI form) {:c "3.14159265f" :t "float"}
       (symbol? form) (or (lookup form env)
                          (get-in @*state* [:constants (plain form)])
                          (when-let [{:keys [c t]} (get-in @*state* [:atoms form])]
@@ -993,7 +1309,12 @@
 (defn- define [[op sym & args :as form]]
   (binding [*at* form]
     (case (if (symbol? op) (plain op) op)
-      ns (swap! *state* assoc :ns (munge-name sym))
+      ns (do (swap! *state* assoc :ns (munge-name sym))
+             (doseq [[kind & libs] (filter seq? args) :when (= kind :require), lib libs]
+               (let [[lib & {:keys [as]}] (if (symbol? lib) [lib] lib)]
+                 (when (not= 'clojure.string lib)
+                   (fail "cannot require " lib ": a program is one file, and may only require clojure.string"))
+                 (when as (swap! *state* assoc-in [:aliases (str as)] (str lib))))))
       comment nil
       (def defonce)
       (let [value (last args)]
@@ -1058,7 +1379,9 @@
                  "#pragma GCC diagnostic ignored \"-Wunused-variable\"\n"
                  "#pragma GCC diagnostic ignored \"-Wunused-value\"\n\n"
                  (section (when (seq (:keywords s))
-                            [(str "enum { " (str/join ", " (map #(str "KW_" (munge-name %)) (sort (:keywords s)))) " };")]))
+                            [(str "enum { " (str/join ", " (map #(str "KW_" (munge-name %)) (sort (:keywords s)))) " };")
+                             (str "static const char* const KW_NAMES[] = { "
+                                  (str/join ", " (map #(c-string (name %)) (sort (:keywords s)))) " };")]))
                  (section (map struct-code (:struct-order s)))
                  (section (:globals s))
                  (section (:prototypes s))

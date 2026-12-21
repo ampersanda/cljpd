@@ -92,6 +92,42 @@
     (loop [i 0 t 0] (if (< i 3) (recur (inc i) (+ t (loop [j 0] (if (< j i) (recur (inc j)) j)))) t))
     (loop [i 3] (case i 0 "done" (recur (dec i)))) (gcd 48 18) (countdown [3 1])
     (reduce (fn [t x] (str t x)) "" [1 2 3]) (if (odd? @n) "odd" (str "even" 1))
+    ;; collections
+    (some odd? [2 4 5]) (every? odd? [1 3]) (every? odd? [1 2]) (not-any? odd? [1 2]) (not-every? odd? [1 2])
+    (some #(= :b %) [:a :b]) (some? (some #{3} [1 2 3])) (contains? #{1 2} 2) (contains? #{:a} :b) (contains? {:a 1} :a)
+    (contains? [5 6] 1) (contains? [5 6] 2) (contains? few 2) (second [4 5]) (apply str (rest [1 2 3])) (count (rest [1]))
+    (apply str (take 2 [1 2 3])) (apply str (take 9 [1 2 3])) (count (take 0 [1 2])) (count (take -1 [1 2]))
+    (apply str (drop 1 [1 2 3])) (count (drop 9 [1 2])) (apply str (subvec [1 2 3 4] 1 3)) (apply str (subvec [1 2 3] 2))
+    (count (subvec [1 2] 2)) (apply str (reverse [1 2 3])) (apply str (reverse (filterv odd? [1 2 3])))
+    (apply str (concat [1 2] [3] [4 5])) (apply str (into [1 2] [3 4])) (apply str (into [] (filter even? [1 2 4])))
+    (apply str (into few [9])) (reduce + (concat [1 2] [0.5])) (apply str (vec (remove odd? [1 2 3 4])))
+    (apply str (sort [3 1 2])) (apply str (sort > [3 1 2])) (apply str (sort ["b" "a" "ab"])) (apply str (sort (conj few 1)))
+    (apply str (map :x (sort-by :y [{:x 1 :y 3} {:x 2 :y 1} {:x 3 :y 2} {:x 4 :y 1}])))
+    (apply str (map :x (sort-by :y > [{:x 1 :y 3} {:x 2 :y 1} {:x 3 :y 2} {:x 4 :y 1}])))
+    (apply str (sort-by - [3 1 2])) (apply str (sort (fn [a b] (< (mod a 3) (mod b 3))) [5 3 4])) (apply str (sort #(compare %2 %1) [1 3 2]))
+    (apply str (sort-by count ["ccc" "a" "bb"])) (compare 1 2) (compare 2.5 1) (compare "a" "a")
+    (apply + [1 2 3]) (apply + 10 [1 2]) (apply max [1 7 3]) (apply min 0 [1 7]) (apply add [3 4]) (apply str "a" 1 ["b" "c"])
+    (reduce + [1 2 3]) (reduce * [2 3 4]) (reduce + [0.5 1.5]) (reduce + 0 [0.5 1.5]) (reduce max [3 9 4]) (reduce + (range 5))
+    (reduce (fn [a b] (- a b)) [10 2 3]) (apply str (map-indexed (fn [i x] (* i x)) [5 6 7])) (apply str (range 3)) (count (range 0))
+    (apply str (map inc (range 2 9 3))) (apply str (repeat 3 "x")) (total (vec (repeat 4 2)))
+    (:x (merge {:x 1 :y 2} {:x 3})) (:z (merge {:x 1} {:z 3} {:z 4})) (:y (merge {:x 1 :y 2} {:x 3})) (:x (dissoc {:x 1 :y 2} :y))
+    (contains? (dissoc {:x 1 :y 2} :y) :y) (:y (select-keys {:x 1 :y 2} [:y])) (do (swap! a merge {:n 77}) (:n @a))
+    (= [1 2] [1 2]) (= [1 2] [1 3]) (= [1 2] [1 2 3]) (= few [7 8]) (= {:a 1 :b "x"} {:b "x" :a 1}) (= {:a 1} {:a 2}) (= {:a 1} {:b 1})
+    (= {:a [{:b 2}]} {:a [{:b 2}]}) (= {:a [{:b 2}]} {:a [{:b 3}]}) (not= [1] [2]) (= [1] [1] [1]) (= (rest [1 2]) (take 1 [2 3]))
+    (do (swap! g assoc :dots (take 1 [{:x 5.0 :y 1.0} {:x 6.0 :y 2.0}])) (count (:dots @g)))
+    (do (swap! xs into [1]) (count @xs)) (do (reset! xs (sort @xs)) (= @xs (sort @xs)))
+    ;; values
+    (or (get names 9 nil) "nobody") (and "a" "b") (or nil "x") (and "a" nil "b") (or "a" "b") (and true "a" true)
+    (cond-> 1 true inc false (* 10)) (cond->> 1 true (- 5)) (some-> "a" (str "b")) (if-some [x "a"] x "none") (some? nil) (nil? 5)
+    (bit-and 6 3) (bit-or 6 3) (bit-xor 6 3) (bit-shift-left 1 4) (bit-shift-right 16 2) (bit-not 5) (identity 5) (boolean "a")
+    (do (while (< @n 900) (swap! n + 100)) @n) (double 3) (str :a "b" :c-d) (name :a-b) (name (:tab @a))
+    ;; text and numbers
+    (count "hello") (empty? "") (subs "hello" 1 3) (subs "hello" 2) (subs "hello" 5) (clojure.string/upper-case "aBc1") (clojure.string/lower-case "ABC")
+    (clojure.string/trim "  a b ") (clojure.string/blank? " ") (clojure.string/blank? "a") (clojure.string/includes? "hello" "ell")
+    (clojure.string/starts-with? "hello" "he") (clojure.string/ends-with? "hello" "lo") (clojure.string/ends-with? "lo" "hello")
+    (clojure.string/join ", " [1 2 3]) (clojure.string/join ["a" "b"]) (clojure.string/join "-" few) (clojure.string/join "," (filterv odd? [2]))
+    (Math/sin 1.0) (Math/cos 1.0) (Math/sqrt 2.0) (Math/pow 2.0 0.5) (Math/atan2 1.0 2.0) (Math/floor 2.7) (Math/round 2.6) (* 2 Math/PI)
+    (every? #(< -1 % 5) (mapv (fn [_] (rand-int 5)) (range 50))) (<= 0 (rand) 1) (contains? #{4 5} (rand-nth [4 5]))
     (str "end")])
 
 (deftest answers-match-clojure
@@ -142,6 +178,7 @@ int main(void) {
 (deftest groceries-play-through (play "groceries"))
 (deftest sparks-play-through (play "sparks"))
 (deftest catch-play-through (play "catch"))
+(deftest tones-play-through (play "tones"))
 
 ;; --- widgets and callbacks ----------------------------------------------------------
 
@@ -177,7 +214,16 @@ int main(void) {
                             "(defn app [] (column {:gap 4}))" ":gap is not an option"
                             "(defn app [] (align {:alignment :middle} nil))" ":middle is not one of"
                             "(defn app [] (if 0 (text \"a\") nil))" "a number is always true"
-                            "(defn app [] (when true 5))" "both sides of if must have one type"
+                            "(defn app [] (when true 5))" "must return a widget, got nothing"
+                            "(defn app [] (if true 5 \"x\"))" "both sides of if must have one type"
+                            "(defn app [] (str (if true 5 nil)) nil)" "cannot show nothing"
+                            "(ns a (:require [game.other :as o])) (defn app [] nil)" "cannot require game.other"
+                            "(defn app [] (sort [{:x 1}]) nil)" "cannot order"
+                            "(defn app [] (merge {:x 1} {:x \"a\"}) nil)" "changes the type of :x"
+                            "(defn app [] (let [n 5] (range n)) nil)" "written out"
+                            "(defn app [] (map 5 [1]) nil)" "needs a function"
+                            "(defn app [] (pd.sprite/removeSprites [\"a\"]) nil)" "needs a vector of LCDSprite*, got text"
+                            "(defn app [] (pd.sound/addEffect nil) nil)" "there is no function pd.sound/addEffect"
                             "(def a (atom {:t \"x\"})) (defn app [] (swap! a assoc :t (str 1)) nil)" "lives for one frame"
                             "(def a (atom {:n 1})) (defn app [] (swap! a assoc :n 1.5) nil)" "needs a whole number"
                             "(def a (atom {:n 1})) (defn app [] (swap! a assoc :m 1) nil)" "has no :m"
@@ -265,6 +311,47 @@ int main(void) {
                  file))]
     (is (zero? exit))
     (is (= "free\n0 0\n42 7 8 1.5\n" out))))
+
+(def cannot-call
+  "SDK functions that need what a program cannot make: arrays to fill, or a va_list."
+  #{"pd.sprite/setStencilPattern" "pd.system/vaFormatString"})
+
+(deftest every-sdk-function-compiles
+  (let [{:keys [functions enums structs callbacks pointers]} @api
+        value (fn [{:keys [type raw name]}]
+                (cond
+                  (pointers type) (str "@p" (subs type 0 (dec (count type))))
+                  (= type "int") "1"
+                  (= type "float") "1.5"
+                  (= type "bool") "true"
+                  (= type "const char*") "\"a\""
+                  (= name "optionTitles") "[\"a\"]"
+                  (= name "sprites") "[@pLCDSprite]"
+                  (= name "indexes") "[1 2]"
+                  (enums type) (str (first (sort (keys (enums type)))))
+                  (structs type) "{}"
+                  (or (callbacks type) (str/ends-with? type "*")) "nil"
+                  :else (str "?" raw)))
+        lengths #{"len" "length" "headerlen" "bodylen"}
+        calls (for [[name {:keys [params]}] (sort functions)
+                    :when (and (str/includes? name "/") (not (cannot-call name)))]
+                (str "(" name " "
+                     (str/join " " (for [[before p] (map vector (cons nil params) params)
+                                         :when (not (or (= "userdata" (:name p))
+                                                        (#{"sprites" "indexes"} (:name before))
+                                                        (= "optionTitles" (:name before))
+                                                        (and (lengths (:name p)) (re-find #"^const" (:raw before "")))))]
+                                     (value p)))
+                     ")"))
+        source (str (str/join (for [p pointers :let [n (subs p 0 (dec (count p)))]] (str "(def ^" n " p" n " (atom nil))\n")))
+                    "(defn app [] " (str/join "\n" calls) " (text \"x\"))")]
+    (is (< 380 (count calls)))
+    (fs/with-temp-dir [dir {}]
+      (spit (str dir "/p.c") (try (c-of source) (catch Exception e (throw (ex-info (str (ex-message e) ": " (nth (str/split-lines source) (dec (:row (ex-data e))))) {})))))
+      (let [{:keys [exit err]} (shell {:continue true :err :string} "/usr/bin/cc" "-std=gnu11" "-fsyntax-only" "-Wall" "-Werror"
+                                      "-DTARGET_EXTENSION=1" "-DTARGET_SIMULATOR=1" (str "-I" main/root "/runtime")
+                                      (str "-I" main/root "/vendor/pdui/src/pdui") (str "-I" (main/sdk) "/C_API") (str dir "/p.c"))]
+        (is (zero? exit) err)))))
 
 (defn run [_]
   (let [{:keys [fail error]} (run-tests 'cljpd.all-tests)]

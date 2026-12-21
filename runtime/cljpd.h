@@ -40,6 +40,20 @@ const char* cljpd_read_text(const char* path);
 // file is still there.
 bool cljpd_write_text(const char* path, const char* text);
 
+// Random numbers that differ in each game: from 0 up to 1, and whole ones below `end`.
+float cljpd_rand(void);
+int cljpd_rand_int(int end);
+
+// Clojure's subs and clojure.string. They count bytes, and change only a-z.
+const char* cljpd_text_part(const char* text, int start, int end);
+const char* cljpd_text_upper(const char* text);
+const char* cljpd_text_lower(const char* text);
+const char* cljpd_text_trim(const char* text);
+bool cljpd_text_blank(const char* text);
+bool cljpd_text_includes(const char* text, const char* part);
+bool cljpd_text_starts(const char* text, const char* part);
+bool cljpd_text_ends(const char* text, const char* part);
+
 // The number that a text starts with, or `other` when there is none.
 int cljpd_parse_int(const char* text, int other);
 float cljpd_parse_float(const char* text, float other);
