@@ -115,3 +115,7 @@ The compiler reports these with the file, line and column.
 - `test/`: runs the same expressions in Clojure and in C and compares the
   answers, and plays the examples with
   [pdui_test](vendor/pdui/docs/testing.md).
+
+## License
+
+[MIT](LICENSE)
