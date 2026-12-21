@@ -3,25 +3,30 @@
             [babashka.process :refer [shell]]
             [cljpd.compiler :as compiler]
             [cljpd.main :as main]
+            [cheshire.core :as cheshire]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is testing run-tests]]))
+            [clojure.test :as t :refer [deftest is testing]]))
 
 (def api (delay (main/api)))
 
+(defn- cc [& args]
+  (let [pdui (str main/root "/vendor/pdui/src")]
+    (apply shell {:out :string :err :string :continue true} "/usr/bin/cc" "-std=gnu11" "-Wall" "-Wextra" "-Werror"
+           "-DTARGET_EXTENSION=1" "-DTARGET_SIMULATOR=1"
+           (concat (map #(str "-I" %) [(str main/root "/runtime") (str pdui "/pdui") (str pdui "/pdui_test") (str (main/sdk) "/C_API")])
+                   args))))
+
 (defn- run-c
-  "Compiles a program with a C main file, runs it and returns what it printed."
-  [source main-c & args]
+  "Compiles a program with test/<main-c>, runs it and returns what it printed."
+  [source main-c]
   (fs/with-temp-dir [dir {}]
-    (let [program (str dir "/program.c"), exe (str dir "/run"), pdui (str main/root "/vendor/pdui/src")]
-      (spit program (compiler/compile-program source "test.cljpd" @api))
-      (apply shell "/usr/bin/cc" "-std=gnu11" "-g" "-Wall" "-Wextra" "-Wno-gnu-folding-constant" "-Werror"
-             "-fsanitize=address,undefined"
-             "-fno-sanitize-recover=undefined" "-DTARGET_EXTENSION=1" "-DTARGET_SIMULATOR=1"
-             (str "-I" main/root "/runtime") (str "-I" pdui "/pdui") (str "-I" pdui "/pdui_test")
-             (str "-I" (main/sdk) "/C_API") "-o" exe
-             (concat [program main-c (str main/root "/runtime/cljpd.c")]
-                     (map str (fs/glob pdui "{pdui,pdui_test}/*.c"))))
-      (apply shell {:out :string :continue true} exe args))))
+    (let [program (str dir "/program.c"), exe (str dir "/run")
+          _ (spit program (compiler/compile-program source "test.cljpd" @api))
+          built (apply cc "-g" "-fsanitize=address,undefined" "-fno-sanitize-recover=undefined" "-o" exe
+                       (concat (map str (fs/glob main/root "{vendor/pdui/src/pdui,vendor/pdui/src/pdui_test,runtime}/*.c"))
+                               [program (str main/root "/test/" main-c) "-lm"]))]
+      (is (zero? (:exit built)) (:err built))
+      (shell {:out :string :continue true} exe))))
 
 ;; --- the same answers as Clojure ------------------------------------------------
 
@@ -44,6 +49,21 @@
    (defn gcd [x y] (if (zero? y) x (recur y (mod x y))))
    (defn countdown [[x y]] (if (pos? x) (recur [(dec x) (+ y 2)]) y))
    (defn swapped [[x y]] [y x])
+   (declare later)
+   (defn sooner [x] (later x))
+   (defn later [x] (* 2 x))
+   (def starts-at (later 21))
+   (def title (str \"n\" 1))
+   (def add-two (partial + 2))
+   (def down (fn ^int down [x] (if (pos? x) (down (dec x)) x)))
+   (defn bump [] (swap! n + 5) @n)
+   (defn labeled [sel i s] (str sel i s))
+   (defn call-twice [f x] (f (f x)))
+   (defn pass-on [f] (fn [x] (call-twice f x)))
+   (defn adder [n] (fn [x] (+ x n)))
+   (defn sum-all [& more] (reduce + 0 more))
+   (defn join-all [sep & more] (if (seq more) (clojure.string/join sep more) \"none\"))
+   (defn area \"doc\" ([r] (* r r)) ([w h] (* w h)) ([w h & more] (apply + w h more)))
    (defn sign [k] (cond (neg? k) \"minus\" (zero? k) \"zero\" :else \"plus\"))")
 
 (def expressions
@@ -126,53 +146,63 @@
     (clojure.string/trim "  a b ") (clojure.string/blank? " ") (clojure.string/blank? "a") (clojure.string/includes? "hello" "ell")
     (clojure.string/starts-with? "hello" "he") (clojure.string/ends-with? "hello" "lo") (clojure.string/ends-with? "lo" "hello")
     (clojure.string/join ", " [1 2 3]) (clojure.string/join ["a" "b"]) (clojure.string/join "-" few) (clojure.string/join "," (filterv odd? [2]))
-    (Math/sin 1.0) (Math/cos 1.0) (Math/sqrt 2.0) (Math/pow 2.0 0.5) (Math/atan2 1.0 2.0) (Math/floor 2.7) (Math/round 2.6) (* 2 Math/PI)
+    (Math/sin 1.0) (Math/cos 1.0) (Math/sqrt 2.0) (Math/pow 2.0 0.5) (Math/atan2 1.0 2.0) (Math/floor 2.7) (Math/round 2.6) (Math/round -2.5) (Math/round 2.5) (* 2 Math/PI)
     (every? #(< -1 % 5) (mapv (fn [_] (rand-int 5)) (range 50))) (<= 0 (rand) 1) (contains? #{4 5} (rand-nth [4 5]))
+    ;; functions as values
+    (call-twice inc 1) (call-twice #(* % %) 3) (call-twice (adder 5) 1) (call-twice (partial * 2) 5) ((adder 2) 3) (add-two 1)
+    (let [k 10 f (fn [x] (+ x k))] (f (f 1))) (let [k 1 f (fn [x] (+ x k)) g (fn [x] (f (* 2 (f x))))] (g 3)) (let [f max] (f 1 2.5))
+    ((fn [x] (if (< x 100) (recur (* x 2)) x)) 3) (down 4) (let [f (fn ([] 0) ([x] x))] (+ (f) (f 5)))
+    (apply str (map (adder 1) [1 2])) (apply str (mapv (comp inc inc) [1 2])) ((comp str inc) 1) (apply str (filter (complement odd?) [1 2 3 4]))
+    ((constantly 7) 1 2) (reduce (let [k 2] (fn [t x] (+ t (* k x)))) 0 [1 2]) (apply str (sort-by (partial - 0) [1 3 2]))
+    (sum-all) (sum-all 1) (sum-all 1 2.5) (join-all "-") (join-all "-" "a" "b") (join-all "" 1 2 3) (area 3) (area 3 4) (area 3 4 5 6) (apply area [2 3])
+    ((fn [& more] (count more)) 1 2 3) (let [f (if (odd? 1) inc inc)] (f 1)) (do (swap! n (adder 1)) (= @n (do (reset! n 5) 5))) (reduce (partial max 4) [1 2])
+    (sooner 4) starts-at title (let [{:keys [x] :as p} (first points)] (+ x (:y p)))
+    ;; for as a vector
+    (apply str (for [i (range 3) j [1 2] :when (odd? (+ i j))] (+ (* 10 i) j))) (count (for [x [1 2] y [3 4 5]] (* x y))) (let [k 4] (apply str (range k)))
+    (apply str (map first (for [x [1 2]] [x (* x x)]))) (= [[1 2] [3 4]] (for [x [1 3]] [x (inc x)])) (let [k 3] (count (repeat k "x")))
+    ;; types that differ inside
+    (= {:a 1.0 :b 2} (if true {:a 1.0 :b 2} {:a 2.0 :b 3})) (:a (if false {:a 1 :b "x"} {:a 2.5 :b (str 1)})) (let [count 3] (subs "hello" count))
+    ;; each side effect happens once, also where nil is the value
+    (do (reset! n 2) (if true (do (swap! n inc) nil) "x") @n) (do (reset! n 2) (str (do (swap! n inc) nil)) @n) (do (reset! n 2) (if (do (swap! n inc) nil) 1 2) @n)
+    (do (reset! n 2) (apply str (update [1 2 3] (dec (swap! n dec)) + 5))) @n (do (reset! n 0) (get-in (assoc-in [[1 2] [3 4]] [(swap! n inc) 0] (swap! n + 5)) [1 0]))
+    ;; functions that pass on arguments of different types
+    (apply str (map-indexed (partial labeled 1) ["a" "b"])) ((partial get [5 6]) 1 0.5) ((comp count labeled) 1 2 "x") ((complement =) 1 1.5)
+    (cond (< 5 3) 1 :else 3) (:x (cond false {:x 1} :else {:x 2})) ((pass-on inc) 1) (call-twice (partial call-twice inc) 1)
+    (do (reset! n 0) (apply str (map (comp (adder (swap! n inc)) inc) [0 0 0]))) (let [f (comp (adder @n) inc)] (reset! n 50) (f 0))
+    (do (swap! a assoc :n 1) (swap! a assoc :f (do (swap! a update :n + 10) 2.5)) (:n @a)) (do (swap! a update :n + (:n (swap! a update :n inc))) (:n @a))
+    (apply str (sort ["b" nil "a"])) (compare nil "a") (let [h 2 w 3] (count (for [y (range h) x (range w)] x)))
+    ;; names that mean something in C
+    (:default {:default 1 :int 2}) (let [int 3 x-y 1 x_y 2 f (fn [] (+ int x-y x_y))] (f)) (= :a-b :a_b) (str :1a)
+    (format "%s|%s|%5.2f|%%" 5 :k 2.0) (count (into ^{:max 5} [] [1 2])) (loop [xs (into [] [1 2 3]) t 0] (if (seq xs) (recur (rest xs) (+ t (first xs))) t))
+    ;; arguments run from left to right
+    (do (reset! n 10) (+ @n (bump))) (do (reset! n 10) (str @n (swap! n inc) @n (bump))) (do (reset! n 0) (- (swap! n inc) (swap! n inc)))
+    (do (reset! n 0) (apply str [(swap! n inc) @n (bump) @n])) (do (reset! n 0) (:a {:a @n :b (bump)})) (do (reset! n 0) (format "%d %d" @n (bump)))
+    (do (reset! n 0) (labeled (swap! n inc) (swap! n inc) (str @n))) (do (reset! n 0) (join-all "-" @n (bump) @n)) (do (reset! n 0) ((fn [x y] (- x y)) @n (bump)))
+    (do (reset! n 5) (and (= @n 6) (= 0 (bump)))) @n (do (reset! xs [1 2 3]) (nth @xs (do (swap! xs assoc 1 9) 1))) (do (reset! n 0) (compare @n (bump)))
     (str "end")])
 
 (deftest answers-match-clojure
-  (let [expressions expressions
-        main-c (str (fs/create-temp-file {:suffix ".c"}))
-        _ (spit main-c "#include \"pdui_test.h\"
-#include \"cljpd.h\"
-#include <stdarg.h>
-#include <stdio.h>
-static void print(const char* format, ...) {
-    va_list args;
-    va_start(args, format);
-    vprintf(format, args);
-    va_end(args);
-    putchar('\\n');
-}
-int main(void) {
-    pdui_fake_reset();
-    pdui_test_clear();
-    pdui_fake.system.logToConsole = print;
-    eventHandler(&pdui_fake.api, kEventInit, 0);
-    cljpd_build(&pdui_test_arena, NULL);
-}")
-        source (str definitions
+  (let [source (str definitions
                     (pr-str (list* 'defn 'app [] (concat (map #(list 'println %) expressions)
                                                          ['(text "x")]))))
-        got (str/split (:out (run-c source main-c)) #"\n" -1)
+        got (str/split (:out (run-c source "print_main.c")) #"\n" -1)
         space (create-ns 'cljpd.clojure-answers)
         wanted (binding [*ns* space]
                  (refer 'clojure.core)
                  (load-string definitions)
-                 (mapv #(str (eval %)) expressions))
-        number #(parse-double %)]
+                 (mapv eval expressions))]
     (is (= (count expressions) (dec (count got))))
     (doseq [[form want got] (map vector expressions wanted got)]
-      (is (if (and (number want) (number got))
-            (< (abs (- (number want) (number got))) 0.001)
-            (= want got))
+      (is (if (number? want)
+            (some-> (parse-double got) (- want) abs (< 0.001))
+            (= (str want) got))
           (str (pr-str form) " is " want " in Clojure, but " got " in C")))))
 
 ;; --- the examples, played ---------------------------------------------------------
 
 (defn- play [example]
   (let [{:keys [out exit]} (run-c (slurp (str main/root "/examples/" example "/" example ".cljpd"))
-                                  (str main/root "/test/" example "_test.c"))]
+                                  (str example "_test.c"))]
     (is (zero? exit) out)))
 
 (deftest groceries-play-through (play "groceries"))
@@ -180,35 +210,31 @@ int main(void) {
 (deftest catch-play-through (play "catch"))
 (deftest tones-play-through (play "tones"))
 
-;; --- widgets and callbacks ----------------------------------------------------------
+;; --- widgets and the SDK ------------------------------------------------------------
 
 (defn- c-of [source]
   (compiler/compile-program source "test.cljpd" @api))
 
 (deftest arguments-find-their-parameters
-  (let [app #(c-of (str "(def s (atom ^PduiScrollSim {})) (defn app [] " % ")"))]
-    (doseq [[source c] {"(sized-box {:width 5} (text \"a\"))" "pdui_sized_box(cljpd_arena, 5.0f, PDUI_UNSET,"
-                        "(sized-box 5 6)" "pdui_sized_box(cljpd_arena, 5.0f, 6.0f, NULL)"
-                        "(expanded (text \"a\"))" "pdui_expanded(cljpd_arena, 1, pdui_text("
-                        "(decorated-box {:fill :white} nil)" ".fill = kColorWhite, .has_fill = 1"
-                        "(text-styled \"a\" nil {:align :center})" "NULL, (PduiTextStyle){ .align = kAlignTextCenter })"
-                        "(padding (edge-insets-all 3) (text \"a\"))" "pdui_padding(cljpd_arena, pdui_edge_insets_all(3.0f),"
-                        "(column)" "pdui_column(cljpd_arena, (PduiFlexStyle){ 0 }, NULL, 0)"
-                        "(canvas (fn [c] (canvas-circle c 1 2 (seconds))))" "1.0f, 2.0f, cljpd_seconds())"
-                        "(list-view-builder {:item-extent 9 :item-count 5 :offset 0 :builder (fn [i] (text (str i)))})" "cljpd_arena = arena; return pdui_text("
-                        "(tab-bar {:labels [\"a\" \"b\"] :active 0})" ".v, 2, 0, NULL, NULL)"
-                        "(do (scroll-tick s 0.1 50) (text \"a\"))" "pdui_scroll_tick(&app_s, (0.1f), 50.0f)"
-                        "(do (pd.graphics/drawText \"abc\" :ascii-encoding 1 2) (text \"a\"))" ", kASCIIEncoding, 1, 2)"
-                        "(do (pd.system/addOptionsMenuItem \"m\" [\"a\" \"b\"] (fn [] nil)) (text \"a\"))" ".v, 2, callback_"
-                        "(text (str (:outx (pd.system/getAccelerometer))))" "getAccelerometer(&answer_"
-                        "(do (pd.sprite/setBounds (pd.sprite/newSprite) {:x 1 :y 2 :width 3 :height 4}) (text \"a\"))" ".width = 3.0f"
-                        "(text (if (pd.system/isCrankDocked) \"a\" \"b\"))" nil}
-            :when c]
-      (testing source
-        (is (str/includes? (app source) c))))))
+  (let [cases '[(sized-box {:width 50} (text "a")) "50x10 a"
+                (sized-box 50 60) "50x60"
+                (padding (edge-insets-all 3) (text "b")) "14x16 b"
+                (text-styled "c" nil {:align :center}) "400x10 c"
+                (sized-box 100 45 (list-view-builder {:item-extent 9 :item-count 5 :offset 0 :builder (fn [i] (text (str i)))}))
+                "100x45 0 1 2 3 4"
+                (row {:main-axis-size :min} nil (text "d") (map text ["e" "f"]) (for [x ["g" "h"] :when (= x "h")] (text x))) "32x10 d e f h"
+                (row {:main-axis-size :min} (map-indexed (fn [i x] (text (str x i))) ["i" "j"])) "32x10 i0 j1"
+                (sized-box 90 20 (tab-bar {:labels ["k" "l"] :active 0})) "fill:other 90x20 k l"
+                (sized-box 30 7 (decorated-box {:fill :white} nil)) "fill:white 30x7"
+                (sized-box 40 20 (canvas (fn [c] (canvas-polygon c [0 0 9 0 9 9]) (canvas-point c 1 1)))) "polygon:3 40x20"
+                (sized-box 60 20 (section-view {:item-extent 10} [1 1] 0 nil (fn [s i] (text (str s "." i))))) "60x20 0.0 1.0"]
+        {:keys [out]} (run-c (pr-str (list 'defn 'app [] (list* 'column {:cross-axis-alignment :start} (take-nth 2 cases))))
+                             "widgets_main.c")]
+    (doseq [[[form want] got] (map vector (partition 2 cases) (str/split-lines out))]
+      (is (= want got) (pr-str form)))))
 
 (deftest mistakes-get-a-place-and-a-reason
-  (doseq [[source message] {"(defn app [] (text 5))" "needs const char*, got int"
+  (doseq [[source message] {"(defn app [] (text 5))" "needs text, got a whole number"
                             "(defn app [] (txt \"a\"))" "there is no function txt"
                             "(defn app [] (colum {} nil))" "there is no function colum"
                             "(defn app [] (column {:gap 4}))" ":gap is not an option"
@@ -220,9 +246,8 @@ int main(void) {
                             "(ns a (:require [game.other :as o])) (defn app [] nil)" "cannot require game.other"
                             "(defn app [] (sort [{:x 1}]) nil)" "cannot order"
                             "(defn app [] (merge {:x 1} {:x \"a\"}) nil)" "changes the type of :x"
-                            "(defn app [] (let [n 5] (range n)) nil)" "written out"
                             "(defn app [] (map 5 [1]) nil)" "needs a function"
-                            "(defn app [] (pd.sprite/removeSprites [\"a\"]) nil)" "needs a vector of LCDSprite*, got text"
+                            "(defn app [] (pd.sprite/removeSprites [\"a\"]) nil)" "needs LCDSprite*, got text"
                             "(defn app [] (pd.sound/addEffect nil) nil)" "there is no function pd.sound/addEffect"
                             "(def a (atom {:t \"x\"})) (defn app [] (swap! a assoc :t (str 1)) nil)" "lives for one frame"
                             "(def a (atom {:n 1})) (defn app [] (swap! a assoc :n 1.5) nil)" "needs a whole number"
@@ -233,7 +258,7 @@ int main(void) {
                             "(def v []) (defn app [] nil)" "an empty vector needs"
                             "(def v ^{:max 1} [1 2]) (defn app [] nil)" "has 2 items, but :max is 1"
                             "(def a (atom [1])) (defn app [] (swap! a conj 2) nil)" "needs a vector that can grow"
-                            "(def a (atom ^{:max 3} [1])) (defn app [] (swap! a conj \"x\") nil)" "needs int, got text"
+                            "(def a (atom ^{:max 3} [1])) (defn app [] (swap! a conj \"x\") nil)" "needs a whole number, got text"
                             "(def a (atom ^{:max 3} [\"x\"])) (defn app [] (swap! a conj (str 1)) nil)" "lives for one frame"
                             "(def a (atom ^{:max 3} [{:x 1}])) (defn app [] (swap! a conj {:y 1}) nil)" "needs the keys :x, got :y"
                             "(def v [1 \"a\"]) (defn app [] nil)" "must have one type"
@@ -246,10 +271,28 @@ int main(void) {
                             "(defn app [] (loop [i 0] (recur 1)) nil)" "never ends"
                             "(defn app [] (loop [i 0] (if (< i 3) (recur 1.5) i)) nil)" "needs a whole number"
                             "(defn app [] (let [[a b c] [1 2]] a) nil)" "has 3 names, but the vector has 2"
-                            "(defn app [] (let [[a & b] [1 2]] a) nil)" "is not supported"
+                            "(defn app [] (let [[a & b] [1 2]] a) nil)" "only for the parameters"
                             "(defn app [] (nth [1 2] 5 \"x\") nil)" "must have the type of the items"
                             "(defn app [] (let [n 1] (pd.system/addMenuItem \"m\" (fn [] (println n)))) nil)" "in a later frame"
-                            "(def ^PduiWidget w (atom nil)) (defn app [] nil)" "cannot hold a PduiWidget"
+                            "(def ^PduiWidget w (atom nil)) (defn app [] nil)" "cannot hold a widget"
+                            "(defn app [] (pd.system/addMenuItem \"m\" (partial println 5)) nil)" "in a later frame"
+                            "(defn pick [k] (get {:x 1} k 9)) (defn app [] (pick :x) nil)" "must be written out"
+                            "(defn app [] (let [k :x] (dissoc {:x 1 :y 2} k)) nil)" "must be written out"
+                            "(defn app [] (format \"%d\" 1.5) nil)" "needs a whole number"
+                            "(defn app [] (format \"%d\") nil)" "has 1 values to fill in, got 0"
+                            "(defn app [] 3000000000)" "too large"
+                            "(defn app [] (int \"5\") nil)" "needs numbers"
+                            "(defn f [xs n] (if (= n 0) 0 (f (concat xs [n]) (dec n)))) (defn app [] (f [1] 3) nil)" "calls itself"
+                            "(defmacro m [x] `(m ~x)) (defn app [] (m 1))" "without end"
+                            "(defmacro tw [x] x) (defn app [] (tw 1 2))" "tw does not take 2"
+                            "(defn app [] (nth 5 1) nil)" "needs a map or a vector"
+                            "(defn app [] (let x 1) nil)" "let x 1"
+                            "(defn app [] (if true 1 2 3) nil)" "if takes"
+                            "(defn app [] (assoc {:n 1} :n) nil)" "pairs"
+                            "(defn app [] (atom 1) nil)" "needs a name"
+                            "(defn app [] (cond true) nil)" "even number of forms"
+                            "5 (defn app [] nil)" "cannot compile 5"
+                            "(def) (defn app [] nil)" "needs a name"
                             "(defn app [] 5)" "app must return a widget"
                             "(defn go [] 1)" "needs (defn app"
                             "(defn app [] (text \"a\")" "EOF"}
@@ -259,58 +302,35 @@ int main(void) {
         (is (some-> e ex-message (str/includes? message)) (str "got: " (some-> e ex-message)))
         (is (:cljpd (ex-data e)))))))
 
-(deftest sdk-calls-are-valid-c
+(deftest sdk-calls-get-their-arguments
   (let [{:keys [out exit]}
-        (run-c "(def ^PDMenuItem item (atom nil))
+        (run-c "(ns pdui)
+                (def ^PDMenuItem item (atom nil))
                 (def ^SDFile file (atom nil))
                 (def modes [\"easy\" \"hard\"])
                 (defn tapped [] (println \"tapped\"))
-                (defn ^SpriteCollisionResponseType bump [a b] (if (= a b) :bounce :overlap))
+                (defn row [] (if (pressed? :a) 1 2))
+                (defn bump [a b] (if (= a b) :bounce :overlap))
                 (defn app []
                   (reset! item (pd.system/addMenuItem \"a\" tapped))
                   (pd.system/addCheckmarkMenuItem \"b\" 1 (fn [] (println \"hi\")))
                   (pd.system/addOptionsMenuItem \"c\" modes tapped)
-                  (pd.system/addOptionsMenuItem \"c\" [\"x\" \"y\"] tapped)
-                  (pd.system/setButtonCallback (fn [button down when] (println down when) 0) nil 5)
-                  (reset! file (pd.file/open \"log\" :append))
-                  (when @file (pd.file/write @file \"line\") (pd.file/close @file))
-                  (pd.graphics/drawText (str \"n\" 1) :utf-8-encoding 0 0)
+                  (pd.system/addOptionsMenuItem \"d\" [\"x\" \"y\" \"z\"] tapped)
+                  (pd.graphics/drawText (str \"n\" 1) :utf-8-encoding 4 5)
                   (let [s (pd.sprite/newSprite)]
+                    (pd.sprite/setBounds s {:x 1 :y 2 :width 3 :height 4})
                     (pd.sprite/setCollisionResponseFunction s bump)
                     (pd.sprite/setUpdateFunction s (fn [me] (pd.sprite/moveBy me 1 0)))
                     (when (nil? (sprite-move s 1 2)) (println \"free\")))
+                  (pd.graphics.tilemap/setTiles nil [7 8] 2)
                   (let [{:keys [outx outy]} (pd.system/getAccelerometer)] (println outx outy))
                   (println (parse-int \"42 apples\" 0) (parse-int \"x\" 7) (parse-int nil 8) (parse-float \"1.5\" 0))
                   (text \"x\"))"
-               (let [file (str (fs/create-temp-file {:suffix ".c"}))]
-                 (spit file "#include \"pdui_test.h\"
-#include \"cljpd.h\"
-#include <stdio.h>
-static void print(const char* format, ...) {
-    va_list args;
-    va_start(args, format);
-    vprintf(format, args);
-    va_end(args);
-    putchar('\\n');
-}
-static long zero(void) { return 0; }
-int main(void) {
-    static void* zeros[256];
-    for (int i = 0; i < 256; i++) zeros[i] = (void*)zero;
-    pdui_fake_reset();
-    pdui_test_clear();
-    pdui_fake.system.logToConsole = print;
-    pdui_fake.system.addMenuItem = (void*)zero;
-    pdui_fake.system.setButtonCallback = (void*)zero;
-    pdui_fake.system.getAccelerometer = (void*)zero;
-    pdui_fake.api.sprite = (void*)zeros;
-    pdui_fake.api.file = (void*)zeros;
-    eventHandler(&pdui_fake.api, kEventInit, 0);
-    cljpd_build(&pdui_test_arena, NULL);
-}")
-                 file))]
+               "sdk_main.c")]
     (is (zero? exit))
-    (is (= "free\n0 0\n42 7 8 1.5\n" out))))
+    (is (= ["item a" "tapped" "check b 1" "hi" "options c easy hard" "options d x y z" "draw n1 2 utf8 4 5"
+            "bounds 1 2 3 4" "bounce" "move 1 0" "free" "tiles 7 8 row 2" "0.5 -1" "42 7 8 1.5"]
+           (str/split-lines out)))))
 
 (def cannot-call
   "SDK functions that need what a program cannot make: arrays to fill, or a va_list."
@@ -318,41 +338,72 @@ int main(void) {
 
 (deftest every-sdk-function-compiles
   (let [{:keys [functions enums structs callbacks pointers]} @api
-        value (fn [{:keys [type raw name]}]
+        value (fn value [{:keys [type raw role item]}]
                 (cond
                   (pointers type) (str "@p" (subs type 0 (dec (count type))))
                   (= type "int") "1"
                   (= type "float") "1.5"
                   (= type "bool") "true"
-                  (= type "const char*") "\"a\""
-                  (= name "optionTitles") "[\"a\"]"
-                  (= name "sprites") "[@pLCDSprite]"
-                  (= name "indexes") "[1 2]"
+                  (= role :text-and-length) "\"a\""
+                  (= role :items) (str "[" (value {:type item}) "]")
+                  (= type "tmp") "\"a\""
                   (enums type) (str (first (sort (keys (enums type)))))
                   (structs type) "{}"
                   (or (callbacks type) (str/ends-with? type "*")) "nil"
                   :else (str "?" raw)))
-        lengths #{"len" "length" "headerlen" "bodylen"}
         calls (for [[name {:keys [params]}] (sort functions)
                     :when (and (str/includes? name "/") (not (cannot-call name)))]
                 (str "(" name " "
-                     (str/join " " (for [[before p] (map vector (cons nil params) params)
-                                         :when (not (or (= "userdata" (:name p))
-                                                        (#{"sprites" "indexes"} (:name before))
-                                                        (= "optionTitles" (:name before))
-                                                        (and (lengths (:name p)) (re-find #"^const" (:raw before "")))))]
-                                     (value p)))
+                     (str/join " " (map value (remove (comp #{:userdata :answer} :role) params)))
                      ")"))
         source (str (str/join (for [p pointers :let [n (subs p 0 (dec (count p)))]] (str "(def ^" n " p" n " (atom nil))\n")))
                     "(defn app [] " (str/join "\n" calls) " (text \"x\"))")]
     (is (< 380 (count calls)))
     (fs/with-temp-dir [dir {}]
       (spit (str dir "/p.c") (try (c-of source) (catch Exception e (throw (ex-info (str (ex-message e) ": " (nth (str/split-lines source) (dec (:row (ex-data e))))) {})))))
-      (let [{:keys [exit err]} (shell {:continue true :err :string} "/usr/bin/cc" "-std=gnu11" "-fsyntax-only" "-Wall" "-Werror"
-                                      "-DTARGET_EXTENSION=1" "-DTARGET_SIMULATOR=1" (str "-I" main/root "/runtime")
-                                      (str "-I" main/root "/vendor/pdui/src/pdui") (str "-I" (main/sdk) "/C_API") (str dir "/p.c"))]
+      (let [{:keys [exit err]} (cc "-fsyntax-only" (str dir "/p.c"))]
         (is (zero? exit) err)))))
 
-(defn run [_]
-  (let [{:keys [fail error]} (run-tests 'cljpd.all-tests)]
-    (System/exit (if (zero? (+ fail error)) 0 1))))
+(deftest json-goes-there-and-back
+  (let [saved "{:n 7 :f 0.5 :on true :tab :home :name \"a \\\"b\\\" \\n é\" :in {:deep -4} :xs ^{:max 3} [1 2] :ps [{:x 1.5} {:x 2.5}] :none ^{:max 2 :of 0} []}"
+        texts [(cheshire/generate-string {:in {:deep 1 :more [{:n 5} "]"]} :n 8.0 :f 3 :xs [4 5 6 7] :ps [{:x 9.5}] :tab "away" :on false :name "\u0001 \ud83c\udf4e/"} {:pretty true})
+               "{\"name\": \"\\ud83c\\udf4e \\u00e9\\/\\t\", \"tab\": \"unknown\", \"n\": \"text\", \"xs\": 5, \"f\": 1e2}"]
+        broken {"" {} "[]" {} "null" {} "{" {} "]" {} "{,}" {} "{\"n\"" {} "{\"n\":" {} "{\"n\": 99999999999}" {}
+                "{\"n\": 1" {:n 1} "{\"xs\": [1, " {:xs [1]} "{\"name\": \"\\" {:name "\\"}
+                "{\"name\": \"\\u12" {:name "12"} "{\"name\": \"\\u12zz\"}" {:name "12zz"}}
+        texts (into texts (keys broken))
+        {:keys [out exit]}
+        (run-c (str "(def start " saved ") (def away :away) (def hits ^{:max 3} [{:hp 5}]) (def texts " (pr-str texts) ")
+                     (defn app []
+                       (println (to-json start))
+                       (println (to-json (from-json (to-json start) start)))
+                       (println (to-json (from-json nil start)))
+                       (println (to-json \"x\") (to-json [1 2]) (from-json \" 5\" 0))
+                       (println (to-json (from-json \"[{},{}]\" (pop (conj hits {:hp 7})))))
+                       (doseq [t texts] (println (to-json (from-json t start))))
+                       (text \"x\"))")
+               "print_main.c")
+        printed (str/split-lines out)
+        lines (map #(cheshire/parse-string % true) printed)
+        start (assoc (read-string saved) :tab "home")
+        [read-back mixed & from-broken] (drop 5 lines)]
+    (is (zero? exit))
+    (is (= [start start start] (take 3 lines)))
+    (is (= "\"x\" [1,2] 5" (nth printed 3)))
+    (is (= [{:hp 5} {:hp 0}] (nth lines 4)))
+    (is (= (count texts) (count (drop 5 lines))))
+    (is (= {:n 8 :f 3.0 :on false :tab "away" :name "\u0001 \ud83c\udf4e/" :in {:deep 1} :xs [4 5 6] :ps [{:x 9.5} {:x 2.5}] :none []}
+           (update read-back :f double)))
+    (is (= (assoc start :name "\ud83c\udf4e \u00e9/\t" :f 100) mixed))
+    (testing "text that is cut off or of another shape leaves the rest as it was"
+      (doseq [[[text change] got] (map vector broken from-broken)]
+        (is (= (merge start change) got) text)))))
+
+(defn run
+  "Runs the tests at the same time, as most of the work is in the C compiler."
+  [_]
+  (binding [t/*report-counters* (ref t/*initial-report-counters*)]
+    (dorun (pmap #(t/test-vars [%]) (filter (comp :test meta) (vals (ns-interns 'cljpd.all-tests)))))
+    (let [{:keys [test pass fail error]} @t/*report-counters*]
+      (println test "tests," pass "passed," fail "failed," error "errors")
+      (System/exit (if (zero? (+ fail error)) 0 1)))))

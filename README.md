@@ -40,10 +40,10 @@ once.
 
 - A map in front gives arguments by name, and the fields of a style:
   `(column {:spacing 8 :cross-axis-alignment :center} ...)`.
-- Children follow. `nil` is left out, and `for`, `map` and `map-indexed` add one
-  child per item.
+- Children follow. `nil` is left out, and a vector of widgets, such as what `for` and
+  `map` give, adds each of them.
 - Keywords stand for C constants: `:black`, `:center`, `:left`.
-- A callback is a function name, `(fn [] ...)` or `#(...)`. A callback can use
+- A callback is any function: a name, `(fn [] ...)`, `#(...)` or a local. It can use
   the locals around the widget.
 - SDK functions are `(pd.system/getBatteryPercentage)`. The parts are
   `pd.system`, `pd.graphics`, `pd.sprite`, `pd.file`, `pd.display`, `pd.sound`,
@@ -73,8 +73,6 @@ once.
 - Text needs no length: `(pd.graphics/drawText "hi" :ascii-encoding 0 0)`.
 - The Playdate calls menu and sprite functions in a later frame, so they cannot
   use locals. Keep what they need in an atom.
-- A function that gives the SDK a constant needs its type:
-  `(defn ^SpriteCollisionResponseType bump [a b] :bounce)`.
 
 `examples/catch` uses all of these.
 
@@ -90,9 +88,23 @@ once.
 
 `pd.sound.sampleplayer` and `pd.sound.fileplayer` play files. See `examples/tones`.
 
-Not available: `pd.json`, `pd.lua`, and functions that take a function without a
+Not available: `pd.lua`, `pd.json` (see below), and functions that take a function without a
 name for its type in the SDK, such as `pd.file/listfiles`. Functions that fill a
 buffer, such as `pd.file/read`, have nothing to fill: use `read-text`.
+
+## Saving
+
+`to-json` gives any value as JSON, and `from-json` reads JSON into a value of the
+same type as its second argument:
+
+```clojure
+(write-text "save.json" (to-json @game))
+(reset! game (from-json (read-text "save.json") @game))
+```
+
+What the file does not have, or has in another type, stays as in the second argument.
+So the first start, a broken file and a save from an older version of the game all work.
+What a new item of a vector lacks is 0 or `nil`. A vector is cut at its maximum size. Keywords are saved as their names.
 
 ## State
 
@@ -123,14 +135,16 @@ For the state of a widget, name the C struct:
 
 ## What works
 
-- **Definitions:** `def` `defn` `defmacro` `let`, with `{:keys [...]}` and `[a b]`
+- **Definitions:** `def` `defn` `defmacro` `let`, with `{:keys [...] :as all}` and `[a b]`
+- **Functions:** several arities, `& more`, `fn` and `#()` with the locals around them,
+  passed to and returned from functions, `partial` `comp` `complement` `constantly` `apply`
 - **Choices:** `if` `when` `cond` `case` `if-let` `when-let` `if-some` `when-some`
   `and` `or` `not` `do` `->` `->>` `as->` `cond->` `cond->>` `some->` `some->>` `doto`
-- **Loops:** `loop` `recur` `while` `doseq` `dotimes` `reduce` `for` `range`
-- **Vectors:** `count` `nth` `get` `first` `second` `last` `peek` `rest` `take` `drop`
+- **Loops:** `loop` `recur` `while` `doseq` `dotimes` `reduce` `range`
+- **Vectors:** `for` `count` `nth` `get` `first` `second` `last` `peek` `rest` `take` `drop`
   `subvec` `conj` `pop` `into` `concat` `reverse` `sort` `sort-by` `map` `mapv`
   `map-indexed` `filter` `filterv` `remove` `some` `every?` `not-any?` `empty?`
-  `contains?` `repeat` `rand-nth` `apply`
+  `contains?` `repeat` `rand-nth` `seq` `vec`
 - **Maps:** `assoc` `assoc-in` `update` `update-in` `get-in` `merge` `dissoc` `select-keys`
 - **Text:** `str` `format` `subs` `name` `count`, and from `clojure.string`: `join`
   `upper-case` `lower-case` `trim` `blank?` `includes?` `starts-with?` `ends-with?`
@@ -150,11 +164,15 @@ There is no garbage collector, so:
 - Each `swap!` copies the whole map. Keep big vectors in atoms of their own.
 - Text from `str` and `format` lives for one frame, so an atom cannot hold such
   text. Store the parts, and build the text in `app`.
-- Functions are callbacks, not values. A function takes a fixed number of
-  arguments.
+- `recur` cannot make a vector of a fixed size shorter. Start with a vector that can
+  change its size: `(loop [xs (into [] [1 2 3])] ... (recur (rest xs)))`.
+- Each function is a type of its own, so an atom, a vector or both sides of an `if`
+  cannot mix two functions. A keyword held in a local cannot be called: use `#(:x %)`.
+- `apply` with a function of your own needs a vector of a fixed size, not one that grows.
 - There is no lazy sequence or REPL. `map`, `filter`, `take` and `sort` give
   vectors, so `conj` adds at the end of what they return.
-- Outside a loop, the numbers of `range` and `repeat` must be written out.
+- `for`, `range` and `repeat` hold up to 128 items when their size is only known in the
+  game. In a loop, such as `(doseq [i (range n)] ...)`, there is no limit.
 - A program is one file.
 
 Some results differ too:
@@ -163,6 +181,8 @@ Some results differ too:
   false for anything else. So does `some`: true or false, not the value.
 - `when` without a match has no value around a number or a map, as C has no nil
   for those.
+- Whole numbers have 32 bits, and floats too. `str` shows 6 digits of a float, and `60.0`
+  as `60`. `(= 1 1.0)` is true.
 - Text is counted in bytes, and only a-z change case.
 - `(/ 1 2)` is `0.5`, because there are no ratios.
 - A number as a condition is an error. In Clojure `0` is true, and in C false.
@@ -174,9 +194,11 @@ function with parameters that nothing calls, and says so.
 
 ## Files
 
-- `src/cljpd/compiler.clj`: Clojure forms to C.
 - `src/cljpd/headers.clj`: reads the C functions, structs and constants.
-- `runtime/`: the main loop, and helpers for the compiled code.
+- `src/cljpd/compiler.clj`: a program to a C file. `expr.clj` compiles its forms,
+  `interop.clj` the calls of C functions, and `builtins/` has Clojure's own functions.
+  Those are built on `emit.clj` (writes C), `types.clj` and `context.clj`.
+- `runtime/`: the main loop, JSON, and helpers for the compiled code.
 - `test/`: runs the same expressions in Clojure and in C and compares the
   answers, and plays the examples with
   [pdui_test](vendor/pdui/docs/testing.md).

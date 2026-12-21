@@ -1,6 +1,6 @@
 // Plays the tones example on the fake Playdate, and listens to the synth.
 
-#include "cljpd.h"
+#include "cljpd_internal.h"
 #include "pdui_test.h"
 
 static float last_note;

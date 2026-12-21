@@ -1,6 +1,6 @@
 // Plays the catch example on the fake Playdate, with sprites and files made here.
 
-#include "cljpd.h"
+#include "cljpd_internal.h"
 #include "pdui_test.h"
 
 #include <stdlib.h>

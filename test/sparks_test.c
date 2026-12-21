@@ -1,6 +1,6 @@
 // Plays the sparks example on the fake Playdate.
 
-#include "cljpd.h"
+#include "cljpd_internal.h"
 #include "pdui_test.h"
 
 PDUI_TEST(sparks_launch_stop_at_the_limit_and_fall_away) {

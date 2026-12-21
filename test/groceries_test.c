@@ -1,6 +1,6 @@
 // Plays the groceries example on the fake Playdate.
 
-#include "cljpd.h"
+#include "cljpd_internal.h"
 #include "pdui_test.h"
 
 static void frame(void) {

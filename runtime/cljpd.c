@@ -145,6 +145,16 @@ bool cljpd_write_text(const char* path, const char* text) {
     return files->rename(draft, path) == 0;
 }
 
+const char* cljpd_keep(const char* text) {
+    size_t size = cljpd_length(text) + 1;
+    char* copy = text != NULL ? cljpd_pd->system->realloc(NULL, size) : NULL;
+
+    if (copy != NULL)
+        memcpy(copy, text, size);
+
+    return copy;
+}
+
 float cljpd_rand(void) {
     static PduiRandom random;
 
@@ -237,12 +247,18 @@ float cljpd_parse_float(const char* text, float other) {
 PduiWidget* cljpd_build(PduiArena* arena, void* userdata) {
     (void)userdata;
     static unsigned int last;
+    static bool started;
     unsigned int now = cljpd_pd->system->getCurrentTimeMilliseconds();
     dt = pdui_clampf((float)(now - last) / 1000.0f, 0.0f, 0.1f); // the menu stops the game
     seconds += dt;
     last = now;
     cljpd_pd->system->getButtonState(&held, &pushed, NULL);
     cljpd_arena = arena;
+
+    if (!started) {
+        started = true;
+        cljpd_start();
+    }
 
     return cljpd_app();
 }

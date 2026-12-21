@@ -1,0 +1,28 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  BABASHKA: 1.13.232
+  PLAYDATE_SDK: 3.1.2
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - name: Install Babashka and the Playdate SDK
+        run: |
+          curl -fsSL "https://github.com/babashka/babashka/releases/download/v$BABASHKA/babashka-$BABASHKA-linux-amd64-static.tar.gz" | sudo tar -xz -C /usr/local/bin bb
+          curl -fsSL "https://download.panic.com/playdate_sdk/Linux/PlaydateSDK-$PLAYDATE_SDK.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          echo "PLAYDATE_SDK_PATH=$RUNNER_TEMP/PlaydateSDK-$PLAYDATE_SDK" >> "$GITHUB_ENV"
+      - run: bb test

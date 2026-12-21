@@ -58,20 +58,4 @@ bool cljpd_text_ends(const char* text, const char* part);
 int cljpd_parse_int(const char* text, int other);
 float cljpd_parse_float(const char* text, float other);
 
-// ---------------------------------------------------------------------------
-// Used by the compiled code
-// ---------------------------------------------------------------------------
-
-#define CLJPD_MAX_CHILDREN 128 // in one list that contains a `for`
-
-extern PlaydateAPI* cljpd_pd;
-extern PduiArena* cljpd_arena;
-
-// Builds the tree: calls `app` from the program. Fits pdui_pump in pdui_test.
-PduiWidget* cljpd_build(PduiArena* arena, void* userdata);
-
-// clang-format off
-extern PduiWidget* (*const cljpd_app)(void);
-// clang-format on
-
 #endif // CLJPD_H
