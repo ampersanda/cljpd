@@ -1,0 +1,51 @@
+(ns groceries)
+
+(def shop
+  (atom {:items [{:name "Milk" :price 2.5 :done false}
+                 {:name "Bread" :price 3.0 :done false}
+                 {:name "Eggs" :price 4.25 :done false}
+                 {:name "Coffee" :price 8.0 :done false}]
+         :clearing false}))
+
+(defmacro card [& children]
+  `(decorated-box {:border-width 2 :border-color :black :corner-radius 6}
+     (padding-all 8 (column {:spacing 4 :main-axis-size :min} ~@children))))
+
+(defn toggle [i]
+  (swap! shop update-in [:items i :done] not))
+
+(defn clear []
+  (doseq [i (range (count (:items @shop)))]
+    (swap! shop assoc-in [:items i :done] false))
+  (swap! shop assoc :clearing false))
+
+(defn total []
+  (reduce (fn [sum {:keys [price done]}] (if done (+ sum price) sum))
+          0.0
+          (:items @shop)))
+
+(defn item-row [i {:keys [name price done]}]
+  (checkbox {:checked done :on-toggle (fn [] (toggle i))}
+    (text (str name "  $" (format "%.2f" price)))))
+
+(defn confirm []
+  (colored-box :white
+    (card
+      (text "Start again?")
+      (row {:spacing 8 :main-axis-size :min}
+        (button {:on-press clear} (padding-all 4 (text "Yes")))
+        (button {:on-press #(swap! shop assoc :clearing false)} (padding-all 4 (text "No")))))))
+
+(defn app []
+  (let [spent (total)]
+    (overlay {:alignment :center}
+      (padding-all 16
+        (column {:spacing 8}
+          (text (str "Basket: $" (format "%.2f" spent)))
+          (sized-box {:width 200 :height 12} (progress-bar (/ spent 17.75)))
+          (map-indexed item-row (:items @shop))
+          (when (pos? spent)
+            (button {:on-press #(swap! shop assoc :clearing true)}
+              (padding-all 4 (text "Clear"))))))
+      (when (:clearing @shop)
+        (confirm)))))

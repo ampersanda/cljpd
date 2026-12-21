@@ -1,0 +1,7 @@
+{:paths ["src" "test"]
+ :tasks
+ {:requires ([babashka.fs :as fs] [cljpd.main :as main] [cljpd.build :as build])
+  compile {:doc "bb compile <program.cljpd> <out.c>" :task (apply main/-main *command-line-args*)}
+  sim {:doc "Build examples/<name> and open the game in the Simulator" :task (build/simulator (first *command-line-args*))}
+  device {:doc "Build examples/<name> for a Playdate" :task (build/device (first *command-line-args*))}
+  test {:doc "Run all tests" :task (exec 'cljpd.all-tests/run)}}}

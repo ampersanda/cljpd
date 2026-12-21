@@ -1,0 +1,4 @@
+/build/
+/.cpcache/
+/.clj-kondo/
+.DS_Store

@@ -1,4 +1,101 @@
 # cljpd
 
-Clojure syntax for Playdate games, compiled to C on top of
-[pdui](https://pdui.ampersanda.dev).
+Write Playdate games in Clojure syntax. cljpd compiles a program to C that calls
+[pdui](https://pdui.ampersanda.dev), whose widgets carry Flutter names. This is
+to pdui what ClojureDart is to Flutter, but much smaller, and still a prototype.
+
+```clojure
+(def counter (atom {:n 0}))
+
+(defn app []
+  (center
+    (column {:spacing 8}
+      (text (str "Count: " (:n @counter)))
+      (button {:on-press #(swap! counter update :n inc)}
+        (padding-all 4 (text "Add"))))))
+```
+
+`app` runs every frame and returns the widget to show. The d-pad moves the focus,
+and A presses the focused button.
+
+## Run
+
+You need [Babashka](https://babashka.org), CMake and the
+[Playdate SDK](https://play.date/dev/). Set `PLAYDATE_SDK_PATH` when the SDK is
+not in `~/Developer/PlaydateSDK`.
+
+```sh
+git submodule update --init
+bb sim groceries      # open examples/groceries in the Simulator
+bb device groceries   # build for a Playdate
+bb compile in.cljpd out.c
+bb test
+```
+
+## Widgets
+
+Every pdui function works without the `pdui_` prefix and with dashes:
+`pdui_list_view` is `list-view`. cljpd reads `pdui.h`, so new widgets work at
+once.
+
+- A map in front gives arguments by name, and the fields of a style:
+  `(column {:spacing 8 :cross-axis-alignment :center} ...)`.
+- Children follow. `nil` is left out, and `for`, `map` and `map-indexed` add one
+  child per item.
+- Keywords stand for C constants: `:black`, `:center`, `:left`.
+- A callback is a function name, `(fn [] ...)` or `#(...)`. A callback can use
+  the locals around the widget.
+- SDK functions are `(pd.system/getBatteryPercentage)`. The parts are
+  `pd.system`, `pd.graphics`, `pd.display` and `pd.sound`.
+- `(seconds)`, `(dt)`, `(crank)`, `(pressed? :a)` and `(held? :up)` come from
+  the runtime. `(println ...)` writes to the console.
+
+## State
+
+Keep state in an `atom` with a map. Maps and vectors become C structs, so they
+are values that you copy and change with `assoc`, `update`, `assoc-in` and
+`update-in`, as in Clojure.
+
+For the state of a widget, name the C struct:
+
+```clojure
+(def scroll (atom ^PduiScrollSim {}))
+(scroll-tick scroll (dt) 200)
+(:offset @scroll)
+```
+
+## What works
+
+`def` `defn` `defmacro` `let` `if` `when` `cond` `case` `if-let` `when-let` `and`
+`or` `not` `do` `->` `->>` `doseq` `dotimes` `reduce` `for` `range` `count` `nth`
+`get` `get-in` `first` `str` `format`, arithmetic and comparisons, and
+`{:keys [...]}` in `let` and parameters. Functions need no type hints, except the
+return type of a function that calls itself: `(defn ^int fact [n] ...)`.
+
+## How this differs from Clojure
+
+There is no garbage collector, so:
+
+- Vectors have a fixed size, and their items have one type. Maps have fixed keys.
+- Text from `str` and `format` lives for one frame, so an atom cannot hold such
+  text. Store the parts, and build the text in `app`.
+- Functions are callbacks, not values. `map` only works among children.
+- There is no `loop`, `filter`, lazy sequence or REPL.
+
+Some results differ too:
+
+- `and` and `or` return true or false, not one of their values.
+- `(/ 1 2)` is `0.5`, because there are no ratios.
+- A number as a condition is an error. In Clojure `0` is true, and in C false.
+- An index outside a vector stops the game with a message.
+
+The compiler reports these with the file, line and column.
+
+## Files
+
+- `src/cljpd/compiler.clj`: Clojure forms to C.
+- `src/cljpd/headers.clj`: reads the C functions, structs and constants.
+- `runtime/`: the main loop, and helpers for the compiled code.
+- `test/`: runs the same expressions in Clojure and in C and compares the
+  answers, and plays the example with
+  [pdui_test](vendor/pdui/docs/testing.md).

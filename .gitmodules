@@ -1,0 +1,3 @@
+[submodule "vendor/pdui"]
+	path = vendor/pdui
+	url = https://github.com/ampersanda/pdui.git
