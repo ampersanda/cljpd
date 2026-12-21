@@ -26,7 +26,8 @@
                        (concat (map str (fs/glob main/root "{vendor/pdui/src/pdui,vendor/pdui/src/pdui_test,runtime}/*.c"))
                                [program (str main/root "/test/" main-c) "-lm"]))]
       (is (zero? (:exit built)) (:err built))
-      (shell {:out :string :continue true} exe))))
+      ;; from-json keeps its text until the game ends, which Linux would report as a leak.
+      (shell {:out :string :continue true :extra-env {"ASAN_OPTIONS" "detect_leaks=0"}} exe))))
 
 ;; --- the same answers as Clojure ------------------------------------------------
 

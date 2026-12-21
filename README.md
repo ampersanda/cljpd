@@ -105,6 +105,7 @@ same type as its second argument:
 What the file does not have, or has in another type, stays as in the second argument.
 So the first start, a broken file and a save from an older version of the game all work.
 What a new item of a vector lacks is 0 or `nil`. A vector is cut at its maximum size. Keywords are saved as their names.
+New text that `from-json` reads is kept until the game ends, so read a save when the game starts, not in each frame.
 
 ## State
 
