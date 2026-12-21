@@ -5,7 +5,11 @@
     \"str\"  text that lives forever       \"tmp\"  text that lives for one frame
     \"kw\"   a keyword                     \"nil\", \"void\"
     [:map [[field type] ...]]            [:vec type count]
-  Maps and vectors are C structs, so they are copied like any other value."
+    [:list type max]                     a vector that grows, from ^{:max 20} [...]
+  Maps and vectors are C structs, so they are copied like any other value.
+
+  :place true marks C code that names a variable or a part of one. Such code can
+  be repeated without running anything twice."
   (:require [clojure.string :as str]
             [edamame.core :as edamame]))
 
@@ -44,7 +48,7 @@
       (let [[kind] t
             fields (if (= kind :map) (second t) [[:v (second t)]])
             c-names (doall (for [[_ ft] fields] (if (vector? ft) (struct-name ft) nil)))
-            c (str "struct " (unique (if (= kind :map) "map" "vec")))]
+            c (str "struct " (unique kind))]
         (swap! *state* (fn [s] (-> s (assoc-in [:structs t] c) (update :struct-order conj t))))
         (dorun c-names)
         c)))
@@ -60,7 +64,7 @@
 (defn- type-name [t]
   (cond
     (and (vector? t) (= :map (first t))) (str "a map of " (str/join " " (map first (second t))))
-    (vector? t) (str "a vector of " (nth t 2))
+    (vector? t) (str "a vector of " (when (= :list (first t)) "up to ") (nth t 2))
     :else (get {"str" "text" "tmp" "text" "kw" "a keyword" "PduiWidget*" "a widget" "void" "nothing"} t t)))
 
 (defn- pointer? [t] (and (string? t) (str/ends-with? t "*")))
@@ -68,6 +72,17 @@
 (defn- text-param? [t] (= t "const char*"))
 (defn- number? [t] (contains? #{"int" "float"} t))
 (defn- widget? [t] (= t "PduiWidget*"))
+
+(defn- list-type? [t] (and (vector? t) (= :list (first t))))
+(defn- items? [t] (and (vector? t) (contains? #{:vec :list} (first t))))
+
+(defn- need-items [t what]
+  (when-not (items? t) (fail what " needs a vector, got " (type-name t))))
+
+(defn- size
+  "How many items are in a compiled vector now."
+  [{:keys [c t]}]
+  (if (list-type? t) (str c ".count") (str (nth t 2))))
 
 (defn- unify [a b]
   (cond
@@ -129,15 +144,19 @@
 (defn- coerce [form want env]
   (convert (ex form env want) want))
 
+(defn- truth
+  "C that is true where Clojure treats this value as true."
+  [{:keys [c t]}]
+  (cond
+    (= t "bool") c
+    (= t "nil") "false"
+    (= t "kw") "true"
+    (or (pointer? t) (text? t)) (str "(" c " != NULL)")
+    (number? t) (fail "a number is always true in Clojure: use (not= 0 ...) or (pos? ...)")
+    :else (fail "needs true or false, got " (type-name t))))
+
 (defn- condition [form env]
-  (let [{:keys [c t]} (ex form env nil)]
-    (cond
-      (= t "bool") c
-      (= t "nil") "false"
-      (= t "kw") "true"
-      (or (pointer? t) (text? t)) (str "(" c " != NULL)")
-      (number? t) (fail "a number is always true in Clojure: use (not= 0 ...) or (pos? ...)")
-      :else (fail "needs true or false, got " (type-name t)))))
+  (truth (ex form env nil)))
 
 ;; ---------------------------------------------------------------------------
 ;; Locals
@@ -151,7 +170,7 @@
     (let [local (unique pattern)]
       (when (= t "void") (fail pattern " has no value"))
       [(str (c-type t) " " local " = " c "; (void)" local "; ")
-       (assoc env pattern {:c local :t t})])
+       (assoc env pattern {:c local :t t :place true})])
 
     (and (map? pattern) (= [:keys] (keys pattern)))
     (let [whole (unique "map")]
@@ -167,7 +186,7 @@
   (when-let [{:keys [c t outer] :as local} (env sym)]
     (when outer
       (swap! *captured* assoc sym local))
-    {:c c :t t}))
+    {:c c :t t :place true}))
 
 (defn- body
   "Several forms, of which the last is the value."
@@ -220,11 +239,10 @@
 
         :else
         (let [{:keys [c t]} (ex form env nil)
-              _ (when-not (and (vector? t) (= :vec (first t)))
-                  (fail "for needs a vector or (range n), got " (type-name t)))
+              _ (need-items t "a loop")
               xs (unique "items"), i (unique "i")
               [code env] (bind pattern {:c (str xs ".v[" i "]") :t (second t)} env)]
-          (str "{ " (c-type t) " " xs " = " c "; for (int " i " = 0; " i " < " (nth t 2) "; " i "++) { "
+          (str "{ " (c-type t) " " xs " = " c "; for (int " i " = 0; " i " < " (size {:c xs :t t}) "; " i "++) { "
                code (loops more env inner) "} } "))))))
 
 (defn- as-for
@@ -371,9 +389,10 @@
     :else (fail "needs :" (str/replace name "_" "-"))))
 
 (defn- vector-arg [form env]
-  (let [{:keys [c t]} (ex form env nil)]
-    (when-not (and (vector? t) (= :vec (first t))) (fail "needs a vector, got " (type-name t)))
-    [(str c ".v") (str (nth t 2))]))
+  (let [{:keys [c t place] :as items} (ex form env nil)]
+    (need-items t "this argument")
+    (when (and (list-type? t) (not place)) (fail "give this vector a name with let or def first"))
+    [(str c ".v") (size items)]))
 
 (defn- arg-type
   "The type of an argument, without keeping what compiling it generated."
@@ -454,6 +473,10 @@
   (str "\"" (-> s (str/replace "\\" "\\\\") (str/replace "\"" "\\\"")
                 (str/replace "\n" "\\n") (str/replace "\t" "\\t")) "\""))
 
+(defn- list-code [values max]
+  (when (> (count values) max) (fail "has " (count values) " items, but :max is " max))
+  (str "{ .count = " (count values) (when (seq values) (str ", .v = { " (str/join ", " values) " }")) " }"))
+
 (defn- literal
   "A map or vector. `initializer?` leaves out the type, for C globals."
   [form env initializer?]
@@ -470,12 +493,33 @@
                                         (type-name (:t v))))))
         (wrap [:map (vec (for [[k v] values] [k (:t v)]))]
               (str "{ " (str/join ", " (for [[k v] values] (str "." (field-c k) " = " (:c v)))) " }")))
-      (let [values (doall (map part form))
-            t (when (seq values) (reduce #(when %1 (unify %1 %2)) (map :t values)))]
-        (when (empty? form) (fail "a vector cannot be empty: its size is fixed"))
+      (let [{:keys [max of]} (meta form)
+            values (doall (map part form))
+            types (concat (when (some? of) [(:t (part of))]) (map :t values))
+            t (when (seq types) (reduce #(when %1 (unify %1 %2)) types))]
+        (when (and (empty? form) (not (:of (meta form))))
+          (fail "an empty vector needs a maximum size and an example of an item: "
+                "^{:max 20 :of 0} []"))
         (when-not t (fail "the items of a vector must have one type, got "
                           (str/join ", " (distinct (map (comp type-name :t) values)))))
-        (wrap [:vec t (count values)] (str "{ { " (str/join ", " (map #(convert % t) values)) " } }"))))))
+        (if max
+          (wrap [:list t max] (list-code (map #(convert % t) values) max))
+          (wrap [:vec t (count values)] (str "{ { " (str/join ", " (map #(convert % t) values)) " } }")))))))
+
+(defn- typed-literal
+  "A map or vector where its type is known, so 0 can fill a float and [] a list."
+  [form [kind items max :as t] env]
+  (cond
+    (and (= kind :map) (map? form))
+    (let [types (into {} items)]
+      (when (not= (set (keys form)) (set (keys types)))
+        (fail "needs the keys " (str/join " " (keys types)) ", got " (str/join " " (keys form))))
+      {:c (struct-literal form t env) :t t})
+
+    (and (= kind :list) (vector? form))
+    {:c (str "((" (c-type t) ")" (list-code (doall (map #(coerce % items env) form)) max) ")") :t t}
+
+    :else (literal form env false)))
 
 (defn- text-of [form env]
   (let [{:keys [c t]} (ex form env nil)]
@@ -493,26 +537,37 @@
    :t "tmp"})
 
 (defn- path
-  "The type and C code of a place inside a value, for a key, an index or both."
-  [{:keys [c t]} ks env]
-  (reduce (fn [{:keys [c t]} k]
-            (if (and (vector? t) (= :vec (first t)))
-              {:c (str c ".v[cljpd_index(" (coerce k "int" env) ", " (nth t 2) ")]") :t (second t)}
+  "A place inside a value, for a list of keys and indexes."
+  [value ks env]
+  (reduce (fn [{:keys [c t place] :as value} k]
+            (cond
+              (and (list-type? t) (not place))
+              (let [whole (unique "list")
+                    item (path {:c whole :t t :place true} [k] env)]
+                {:c (str "({ " (c-type t) " " whole " = " c "; " (:c item) "; })") :t (:t item)})
+
+              (items? t)
+              {:c (str c ".v[cljpd_index(" (coerce k "int" env) ", " (size value) ")]")
+               :t (second t) :place place}
+
+              :else
               (let [ft (or (get (fields t) k) (fail (type-name t) " has no " k))]
-                {:c (str c "." (field-c k)) :t (if (text-param? ft) "tmp" ft)})))
-          {:c c :t t} ks))
+                {:c (str c "." (field-c k)) :t (if (text-param? ft) "tmp" ft) :place place})))
+          value ks))
 
 (defn- change
   "A copy of a map with changes: [[path value-fn] ...]."
   [value changes env]
   (let [copy (unique "copy")
         {:keys [t] :as value} (if (map? value) value (ex value env nil))
-        old (unique "old")]
-    {:c (str "({ " (c-type t) " " old " = " (:c value) ", " copy " = " old "; "
+        ;; Several changes all see the value from before the first one.
+        old (if (next changes) (unique "old") copy)]
+    {:c (str "({ " (c-type t) " " old " = " (:c value) "; "
+             (when (next changes) (str (c-type t) " " copy " = " old "; "))
              (str/join (for [[ks f] changes]
-                         (let [{from :c ft :t} (path {:c old :t t} ks env)
-                               {to :c} (path {:c copy :t t} ks env)]
-                           (str to " = " (f {:c from :t ft}) "; "))))
+                         (let [{from :c ft :t} (path {:c old :t t :place true} ks env)
+                               {to :c} (path {:c copy :t t :place true} ks env)]
+                           (str to " = " (f {:c from :t ft :place true}) "; "))))
              copy "; })")
      :t t}))
 
@@ -586,6 +641,57 @@
              (loops [item coll] env step) acc "; })")
      :t (:t start)}))
 
+(defn- compile-conj [[coll & items] env]
+  (let [{:keys [c t]} (ex coll env nil), copy (unique "list")]
+    (when-not (list-type? t)
+      (fail "conj needs a vector that can grow, such as ^{:max 20} [1 2], got " (type-name t)))
+    {:c (str "({ " (c-type t) " " copy " = " c "; "
+             (str/join (for [item items]
+                         (str "if (cljpd_room(" copy ".count, " (nth t 2) ")) " copy ".v[" copy ".count++] = "
+                              (coerce item (second t) env) "; ")))
+             copy "; })")
+     :t t}))
+
+(defn- compile-pop [value]
+  (let [t (:t value), copy (unique "list")]
+    (when-not (list-type? t) (fail "pop needs a vector that can grow, got " (type-name t)))
+    {:c (str "({ " (c-type t) " " copy " = " (:c value) "; " copy ".count = cljpd_index(" copy ".count - 1, "
+             copy ".count); " copy "; })")
+     :t t}))
+
+(defn- compile-peek
+  "The last item. The arguments of cljpd_index make an empty vector an error."
+  [{:keys [c t] :as value}]
+  (need-items t "peek")
+  (let [xs (unique "items"), n (size {:c xs :t t})]
+    {:c (str "({ " (c-type t) " " xs " = " (:c value) "; " xs ".v[cljpd_index(" n " - 1, " n ")]; })")
+     :t (second t)}))
+
+(defn- compile-filterv [[f coll] env]
+  (let [{:keys [c t]} (ex coll env nil)
+        _ (need-items t "filterv")
+        out-type [:list (second t) (nth t 2)]
+        xs (unique "items"), out (unique "kept"), i (unique "i"), x (unique "item")]
+    {:c (str "({ " (c-type t) " " xs " = " c "; " (c-type out-type) " " out " = { 0 }; "
+             "for (int " i " = 0; " i " < " (size {:c xs :t t}) "; " i "++) { "
+             (c-type (second t)) " " x " = " xs ".v[" i "]; if ("
+             (truth (apply-form f {:c x :t (second t) :place true} [] env))
+             ") " out ".v[" out ".count++] = " x "; } " out "; })")
+     :t out-type}))
+
+(defn- compile-mapv [[f coll] env]
+  (let [{:keys [c t]} (ex coll env nil)
+        _ (need-items t "mapv")
+        xs (unique "items"), out (unique "mapped"), i (unique "i"), x (unique "item")
+        value (apply-form f {:c x :t (second t) :place true} [] env)
+        out-type (assoc t 1 (:t value))]
+    (when (#{"void" "nil"} (:t value)) (fail "mapv needs a function that returns a value"))
+    {:c (str "({ " (c-type t) " " xs " = " c "; " (c-type out-type) " " out " = { 0 }; "
+             "for (int " i " = 0; " i " < " (size {:c xs :t t}) "; " i "++) { "
+             (c-type (second t)) " " x " = " xs ".v[" i "]; " out ".v[" i "] = " (:c value) "; } "
+             (when (list-type? t) (str out ".count = " xs ".count; ")) out "; })")
+     :t out-type}))
+
 (defn- pairs [forms]
   (map (fn [[k v]] [[k] v]) (partition 2 forms)))
 
@@ -629,7 +735,7 @@
                         (str/join (map #(str ", " (if (= "float" (:t %)) "(double)" "") (:c %)) values)) ")")
                 :t "tmp"})
       println {:c (str "cljpd_log(" (:c (printf (map #(text-of % env) (interpose " " args)))) ")") :t "void"}
-      deref (let [{:keys [c t]} (atom-of (first args))] {:c c :t t})
+      deref (assoc (atom-of (first args)) :place true)
       reset! (let [{:keys [c t]} (atom-of (first args))]
                {:c (str "(" c " = " (coerce (second args) t env) ")") :t t})
       swap! (compile-swap args env)
@@ -642,9 +748,15 @@
       (get nth) (path (one) [(second args)] env)
       get-in (path (one) (second args) env)
       first (path (one) [0] env)
-      count (let [{:keys [t]} (one)]
-              (when-not (and (vector? t) (= :vec (first t))) (fail "count needs a vector, got " (type-name t)))
-              {:c (str (nth t 2)) :t "int"})
+      count (let [{:keys [c t] :as value} (one)]
+              (need-items t "count")
+              {:c (if (list-type? t) (str "(" c ").count") (size value)) :t "int"})
+      empty? {:c (str "(" (:c (special 'count args env nil)) " == 0)") :t "bool"}
+      conj (compile-conj args env)
+      pop (compile-pop (one))
+      (peek last) (compile-peek (one))
+      filterv (compile-filterv args env)
+      mapv (compile-mapv args env)
       reduce (compile-reduce args env)
       doseq {:c (str "({ " (loops (first args) env #(str (coerce (cons 'do (rest args)) "void" %) "; ")) "})") :t "void"}
       dotimes (let [[[i n] & forms] args] (special 'doseq (cons [i (list 'range n)] forms) env want))
@@ -658,7 +770,8 @@
                                  (fail "case needs a value for when nothing matches, as its last form"))
                                (reverse (partition 2 clauses))))
                  env want))
-      (for map map-indexed) (fail op " works among the children of a widget, and in no other place")
+      (for map map-indexed) (fail op " works among the children of a widget. For a vector, use mapv")
+      (filter remove) (fail "use filterv, which gives a vector")
       (fn fn*) (fail "a function can only be a callback, such as :on-press")
       (loop recur) (fail op " is not supported: use doseq, reduce or a function")
       nil)))
@@ -709,6 +822,7 @@
                          (fail "there is no " form))
       (seq? form) (compile-call form env want)
       (and (map? form) (string? want) (fields want)) {:c (struct-literal form want env) :t want}
+      (and (coll? form) (vector? want)) (typed-literal form want env)
       (coll? form) (literal form env false)
       :else (fail "cannot compile " (pr-str form)))))
 
@@ -730,7 +844,7 @@
           {:c c :t t}
           (do (swap! *state* update :globals conj
                      (str "static " (when const? "const ") (c-type t) " " global " = " c ";"))
-              {:c global :t t})))
+              {:c global :t t :place true})))
       (let [{:keys [c t]} (ex form {} nil), global (global-name sym)]
         (if const?
           {:c c :t t}
@@ -766,7 +880,7 @@
 (defn- struct-code [t]
   (let [fields (if (= :map (first t))
                  (for [[k ft] (second t)] (str (c-type ft) " " (field-c k) "; "))
-                 [(str (c-type (second t)) " v[" (nth t 2) "]; ")])]
+                 [(when (list-type? t) "int count; ") (str (c-type (second t)) " v[" (nth t 2) "]; ")])]
     (str (c-type t) " { " (str/join fields) "};")))
 
 (defn compile-program

@@ -1,0 +1,44 @@
+(ns sparks)
+
+;; The sparks are a vector that grows up to 60, and shrinks as they fall away.
+(def world
+  (atom {:sparks ^{:max 60 :of {:x 0.0 :y 0.0 :vx 0.0 :vy 0.0}} []
+         :x 190.0}))
+
+(def random (atom ^PduiRandom {:state 42}))
+
+(defn spark [x]
+  {:x x :y 200.0
+   :vx (randomf random -60 60)
+   :vy (randomf random -260 -160)})
+
+(defn move [{:keys [x y vx vy]}]
+  {:x (+ x (* vx (dt)))
+   :y (+ y (* vy (dt)))
+   :vx vx
+   :vy (+ vy (* 240 (dt)))})
+
+(defn visible? [{:keys [x y]}]
+  (and (< -8 x 400) (< y 240)))
+
+(defn launch []
+  (dotimes [_ 10]
+    (when (< (count (:sparks @world)) 60)
+      (swap! world update :sparks conj (spark (:x @world))))))
+
+(defn step []
+  (swap! world update :x #(clampf (+ % (crank)) 0 390))
+  (swap! world update :sparks #(filterv visible? (mapv move %))))
+
+(defn dot [{:keys [x y]}]
+  (offset-box x y
+    (sized-box 6 6 (colored-box :black nil))))
+
+(defn app []
+  (step)
+  (stack {:alignment :top-left}
+    (map dot (:sparks @world))
+    (offset-box (:x @world) 206
+      (button {:on-press launch} (sized-box 16 16 (colored-box :black nil))))
+    (padding-all 6
+      (text (str (count (:sparks @world)) " sparks. A launches, the crank moves")))))

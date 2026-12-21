@@ -33,6 +33,14 @@ static inline int cljpd_index(int i, int count) {
     return 0;
 }
 
+static inline bool cljpd_room(int count, int max) {
+    if (count < max)
+        return true;
+    cljpd_pd->system->error("this vector is full: its :max is %d", max);
+
+    return false;
+}
+
 // Like Clojure, the result has the sign of the divisor.
 static inline int cljpd_mod(int a, int b) {
     int r = a % b;

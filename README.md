@@ -56,6 +56,19 @@ Keep state in an `atom` with a map. Maps and vectors become C structs, so they
 are values that you copy and change with `assoc`, `update`, `assoc-in` and
 `update-in`, as in Clojure.
 
+A vector that grows needs a maximum size. Clojure ignores these
+hints, so the code stays valid Clojure:
+
+```clojure
+(def game (atom {:enemies ^{:max 20 :of {:x 0.0 :y 0.0}} []}))
+
+(swap! game update :enemies conj {:x 5 :y 9})
+(swap! game update :enemies (fn [es] (filterv #(< (:y %) 240) es)))
+```
+
+`:of` is an example of an item, for a vector that starts empty. Adding to a full
+vector stops the game with a message, so check `count` first.
+
 For the state of a widget, name the C struct:
 
 ```clojure
@@ -68,7 +81,7 @@ For the state of a widget, name the C struct:
 
 `def` `defn` `defmacro` `let` `if` `when` `cond` `case` `if-let` `when-let` `and`
 `or` `not` `do` `->` `->>` `doseq` `dotimes` `reduce` `for` `range` `count` `nth`
-`get` `get-in` `first` `str` `format`, arithmetic and comparisons, and
+`get` `get-in` `first` `peek` `last` `conj` `pop` `mapv` `filterv` `empty?` `str` `format`, arithmetic and comparisons, and
 `{:keys [...]}` in `let` and parameters. Functions need no type hints, except the
 return type of a function that calls itself: `(defn ^int fact [n] ...)`.
 
@@ -76,11 +89,14 @@ return type of a function that calls itself: `(defn ^int fact [n] ...)`.
 
 There is no garbage collector, so:
 
-- Vectors have a fixed size, and their items have one type. Maps have fixed keys.
+- Vectors have a fixed size, or a maximum with `^{:max 20}`. Their items have one
+  type. Maps have fixed keys.
+- Every `swap!` copies the whole map. Keep big vectors in atoms of their own.
 - Text from `str` and `format` lives for one frame, so an atom cannot hold such
   text. Store the parts, and build the text in `app`.
-- Functions are callbacks, not values. `map` only works among children.
-- There is no `loop`, `filter`, lazy sequence or REPL.
+- Functions are callbacks, not values. `map` only works among children;
+  use `mapv` and `filterv` for vectors.
+- There is no `loop`, lazy sequence or REPL.
 
 Some results differ too:
 
@@ -97,5 +113,5 @@ The compiler reports these with the file, line and column.
 - `src/cljpd/headers.clj`: reads the C functions, structs and constants.
 - `runtime/`: the main loop, and helpers for the compiled code.
 - `test/`: runs the same expressions in Clojure and in C and compares the
-  answers, and plays the example with
+  answers, and plays the examples with
   [pdui_test](vendor/pdui/docs/testing.md).

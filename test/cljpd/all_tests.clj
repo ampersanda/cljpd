@@ -31,6 +31,10 @@
    (def points [{:x 1 :y 2.5} {:x 3 :y 4.0}])
    (def a (atom {:n 1 :f 0.5 :on false :tab :home :xs [1 2 3] :name \"z\" :in {:deep 4}}))
    (def n (atom 10))
+   (def xs (atom ^{:max 5} [1 2 3]))
+   (def g (atom {:dots ^{:max 4 :of {:x 0.0 :y 0.0}} [] :lives 3}))
+   (def few ^{:max 3} [7 8])
+   (defn total [v] (reduce + 0 v))
    (defmacro twice [x] `(+ ~x ~x))
    (defmacro unless [test & body] `(if ~test nil (do ~@body)))
    (defn add [x y] (+ x y))
@@ -60,6 +64,17 @@
     (do (doseq [i (range 3) :when (odd? i)] (swap! n + i)) @n) (do (dotimes [i 4] (swap! n + i)) @n)
     (do (doseq [x [1 2] y (range x)] (swap! n + (* 10 y))) @n)
     (str "a" 1 true nil "%d") (str) (format "%03d|%.1f|%s" 7 1.5 "x") (even? -2) (odd? -3) (nil? nil)
+    (count @xs) (do (swap! xs conj 4) (peek @xs)) (count @xs) (do (swap! xs conj 5) (total @xs))
+    (do (swap! xs pop) (last @xs)) (count (pop (pop @xs))) (nth @xs 1) (get-in @g [:lives]) (empty? (:dots @g))
+    (do (swap! xs assoc 0 100) (first @xs)) (count (filterv odd? @xs)) (total (filterv #(> % 2) @xs))
+    (total (mapv #(* % %) @xs)) (total (mapv inc [1 2 3])) (peek (mapv (fn [x] (str "n" x)) @xs))
+    (do (swap! g update :dots conj {:x 1 :y 2}) (swap! g update :dots conj {:x 3 :y 4.5}) (count (:dots @g)))
+    (:y (peek (:dots @g))) (get-in @g [:dots 1 :x]) (do (swap! g assoc-in [:dots 0 :x] 9) (:x (first (:dots @g))))
+    (do (swap! g update :dots (fn [ds] (filterv #(< (:x %) 5) (mapv #(update % :x + 1.0) ds)))) (count (:dots @g)))
+    (:x (first (:dots @g))) (let [old @g] (swap! g assoc :dots []) (+ (* 10 (count (:dots old))) (count (:dots @g))))
+    (do (swap! g assoc :dots [{:x 1 :y 1} {:x 2 :y 2}]) (reduce (fn [t {:keys [x y]}] (+ t x y)) 0.0 (:dots @g)))
+    (total few) (total (conj few 9)) (count few) (total (conj (filterv even? [1 2 3 4]) 10 20))
+    (do (doseq [x @xs] (swap! xs assoc 0 x)) (first @xs)) (let [v (conj @xs 6)] (- (count v) (count @xs)))
     (str "end")])
 
 (deftest answers-match-clojure
@@ -100,12 +115,15 @@ int main(void) {
             (= want got))
           (str (pr-str form) " is " want " in Clojure, but " got " in C")))))
 
-;; --- the example, played ----------------------------------------------------------
+;; --- the examples, played ---------------------------------------------------------
 
-(deftest groceries-play-through
-  (let [{:keys [out exit]} (run-c (slurp (str main/root "/examples/groceries/groceries.cljpd"))
-                                  (str main/root "/test/groceries_test.c"))]
+(defn- play [example]
+  (let [{:keys [out exit]} (run-c (slurp (str main/root "/examples/" example "/" example ".cljpd"))
+                                  (str main/root "/test/" example "_test.c"))]
     (is (zero? exit) out)))
+
+(deftest groceries-play-through (play "groceries"))
+(deftest sparks-play-through (play "sparks"))
 
 ;; --- widgets and callbacks ----------------------------------------------------------
 
@@ -144,7 +162,12 @@ int main(void) {
                             "(def a (atom 1)) (defn app [] (text (str a)))" "read it with @a"
                             "(defn f [x] (f x)) (defn app [] (text (str (f 1))))" "needs its type"
                             "(defn f [x] x) (defn app [] (f))" "takes 1 arguments, got 0"
-                            "(def v []) (defn app [] nil)" "cannot be empty"
+                            "(def v []) (defn app [] nil)" "an empty vector needs"
+                            "(def v ^{:max 1} [1 2]) (defn app [] nil)" "has 2 items, but :max is 1"
+                            "(def a (atom [1])) (defn app [] (swap! a conj 2) nil)" "needs a vector that can grow"
+                            "(def a (atom ^{:max 3} [1])) (defn app [] (swap! a conj \"x\") nil)" "needs int, got text"
+                            "(def a (atom ^{:max 3} [\"x\"])) (defn app [] (swap! a conj (str 1)) nil)" "lives for one frame"
+                            "(def a (atom ^{:max 3} [{:x 1}])) (defn app [] (swap! a conj {:y 1}) nil)" "needs the keys :x, got :y"
                             "(def v [1 \"a\"]) (defn app [] nil)" "must have one type"
                             "(defn app [] (case 1 2 nil))" "case needs a value"
                             "(defn app [] (padding-all (text \"a\")))" "needs :inset"
