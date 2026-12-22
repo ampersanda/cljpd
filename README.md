@@ -38,12 +38,12 @@ Each pdui function works without the `pdui_` prefix and with dashes:
 `pdui_list_view` is `list-view`. cljpd reads `pdui.h`, so new widgets work at
 once.
 
-- A map in front gives arguments by name, as well as the fields of a style:
+- Put a map first to give arguments by name, as well as the fields of a style:
   `(column {:spacing 8 :cross-axis-alignment :center} ...)`.
-- Children follow. `nil` is left out. A vector of widgets, such as what `for` and
-  `map` give, adds each widget in the vector.
+- Children follow. `nil` is left out. For a vector of widgets, such as what `for`
+  and `map` give, each widget in the vector is added.
 - Keywords stand for C constants: `:black`, `:center`, `:left`.
-- A callback is any function: a name, `(fn [] ...)`, `#(...)` or a local. The callback can
+- Any function works as a callback: a name, `(fn [] ...)`, `#(...)` or a local. The callback can
   use the locals around the widget.
 - SDK functions are `(pd.system/getBatteryPercentage)`. The parts are
   `pd.system`, `pd.graphics`, `pd.sprite`, `pd.file`, `pd.display`, `pd.sound`,
@@ -67,7 +67,7 @@ once.
 (pd.system/addMenuItem "restart" restart)
 ```
 
-- An atom can hold a sprite, bitmap, file or menu item. Give the type with
+- Atoms can hold a sprite, bitmap, file or menu item. Give the type with
   `^LCDSprite` before the name. Free what you no longer need, as in C.
 - SDK functions that answer through pointers give a map, such as `{:x :y}`.
 - Text needs no length: `(pd.graphics/drawText "hi" :ascii-encoding 0 0)`.
@@ -104,7 +104,7 @@ same type as the second argument:
 
 What the file does not have, or has in another type, stays as in the second argument.
 So the first start, a broken file and a save from an older version of the game all work.
-What a new item of a vector lacks is 0 or `nil`. A vector is cut at the maximum size. Keywords are saved as their names.
+What a new item of a vector lacks is 0 or `nil`. Vectors are cut at the maximum size. Keywords are saved as their names.
 New text that `from-json` reads is kept until the game ends, so read a save when the game starts, not in each frame.
 
 ## State
@@ -113,7 +113,7 @@ Keep state in an `atom` with a map. Maps and vectors become C structs, so they
 are values that you copy and change with `assoc`, `update`, `assoc-in` and
 `update-in`, as in Clojure.
 
-A vector that grows needs a maximum size. Clojure ignores these
+Vectors that grow need a maximum size. Clojure ignores these
 hints, so the code stays valid Clojure:
 
 ```clojure
@@ -168,13 +168,13 @@ There is no garbage collector, so:
 - `recur` cannot make a vector of a fixed size shorter. Start with a vector that can
   change size: `(loop [xs (into [] [1 2 3])] ... (recur (rest xs)))`.
 - Each function is a separate type, so an atom, a vector or both sides of an `if`
-  cannot mix two functions. A keyword held in a local cannot be called: use `#(:x %)`.
+  cannot mix two functions. Keywords held in a local cannot be called: use `#(:x %)`.
 - `apply` with a function of your own needs a vector of a fixed size, not one that grows.
 - There is no lazy sequence or REPL. `map`, `filter`, `take` and `sort` give
   vectors, so `conj` adds at the end of what they return.
 - `for`, `range` and `repeat` hold up to 128 items when their size is only known in the
   game. In a loop, such as `(doseq [i (range n)] ...)`, there is no limit.
-- A program is one file.
+- Each program is one file.
 
 Some results differ too:
 
@@ -186,8 +186,8 @@ Some results differ too:
   `60.0` as `60`. `(= 1 1.0)` is true.
 - Text is counted in bytes. Only the letters a-z change case.
 - `(/ 1 2)` is `0.5`, because there are no ratios.
-- A number as a condition is an error. In Clojure `0` is true. In C `0` is false.
-- An index outside a vector stops the game with a message, unless `nth` or `get`
+- Numbers as conditions are errors. In Clojure `0` is true. In C `0` is false.
+- Indexes outside a vector stop the game with a message, unless `nth` or `get`
   has a default.
 
 The compiler reports these with the file, line and column. The compiler cannot
