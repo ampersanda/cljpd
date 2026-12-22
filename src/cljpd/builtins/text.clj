@@ -26,7 +26,7 @@
     (printf (str/join (map first parts)) (keep second parts))))
 
 (defn- compile-format [env _ format & args]
-  (when-not (string? format) (fail "format needs its first text written out"))
+  (when-not (string? format) (fail "format needs the first text written out"))
   (let [wanted (remove #{"%"} (map second (re-seq #"%[-+ 0#]*\d*(?:\.\d+)?(.?)" format)))]
     (when (not= (count wanted) (count args))
       (fail "this format has " (count wanted) " values to fill in, got " (count args)))

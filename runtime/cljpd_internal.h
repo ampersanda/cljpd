@@ -51,7 +51,7 @@ static inline int cljpd_between(int i, int low, int high) {
 static inline bool cljpd_room(int count, int max) {
     if (count < max)
         return true;
-    cljpd_pd->system->error("this vector is full: its :max is %d", max);
+    cljpd_pd->system->error("this vector is full: the :max is %d", max);
 
     return false;
 }

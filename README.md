@@ -2,7 +2,7 @@
 
 Write Playdate games in Clojure syntax. cljpd compiles a program to C that calls
 [pdui](https://pdui.ampersanda.dev), whose widgets carry Flutter names. This is
-to pdui what ClojureDart is to Flutter, but much smaller, and still a prototype.
+to pdui what ClojureDart is to Flutter, but much smaller and still a prototype.
 
 ```clojure
 (def counter (atom {:n 0}))
@@ -15,8 +15,8 @@ to pdui what ClojureDart is to Flutter, but much smaller, and still a prototype.
         (padding-all 4 (text "Add"))))))
 ```
 
-`app` runs each frame and returns the widget to show. The d-pad moves the focus,
-and A presses the focused button.
+`app` runs each frame and returns the widget to show. The d-pad moves the focus.
+A presses the focused button.
 
 ## Run
 
@@ -38,13 +38,13 @@ Each pdui function works without the `pdui_` prefix and with dashes:
 `pdui_list_view` is `list-view`. cljpd reads `pdui.h`, so new widgets work at
 once.
 
-- A map in front gives arguments by name, and the fields of a style:
+- A map in front gives arguments by name, as well as the fields of a style:
   `(column {:spacing 8 :cross-axis-alignment :center} ...)`.
-- Children follow. `nil` is left out, and a vector of widgets, such as what `for` and
-  `map` give, adds each of them.
+- Children follow. `nil` is left out. A vector of widgets, such as what `for` and
+  `map` give, adds each widget in the vector.
 - Keywords stand for C constants: `:black`, `:center`, `:left`.
-- A callback is any function: a name, `(fn [] ...)`, `#(...)` or a local. It can use
-  the locals around the widget.
+- A callback is any function: a name, `(fn [] ...)`, `#(...)` or a local. The callback can
+  use the locals around the widget.
 - SDK functions are `(pd.system/getBatteryPercentage)`. The parts are
   `pd.system`, `pd.graphics`, `pd.sprite`, `pd.file`, `pd.display`, `pd.sound`,
   `pd.network` and `pd.scoreboards`, with the parts inside them, such as
@@ -59,7 +59,7 @@ once.
 
 (when (nil? @player) (reset! player (pd.sprite/newSprite)))
 (let [{:keys [x y]} (pd.sprite/getPosition @player)] ...)
-(sprite-move @player 20 30)       ; the first sprite it hit, or nil
+(sprite-move @player 20 30)       ; the first sprite hit, or nil
 (stack (sprites) (text "Score"))  ; draws the sprites, under the text
 
 (write-text "best.txt" (str best))
@@ -88,14 +88,14 @@ once.
 
 `pd.sound.sampleplayer` and `pd.sound.fileplayer` play files. See `examples/tones`.
 
-Not available: `pd.lua`, `pd.json` (see below), and functions that take a function without a
-name for its type in the SDK, such as `pd.file/listfiles`. Functions that fill a
+Not available: `pd.lua`, `pd.json` (see below) and functions that take a function without a
+type name in the SDK, such as `pd.file/listfiles`. Functions that fill a
 buffer, such as `pd.file/read`, have nothing to fill: use `read-text`.
 
 ## Saving
 
-`to-json` gives any value as JSON, and `from-json` reads JSON into a value of the
-same type as its second argument:
+`to-json` gives any value as JSON. `from-json` reads JSON into a value of the
+same type as the second argument:
 
 ```clojure
 (write-text "save.json" (to-json @game))
@@ -104,7 +104,7 @@ same type as its second argument:
 
 What the file does not have, or has in another type, stays as in the second argument.
 So the first start, a broken file and a save from an older version of the game all work.
-What a new item of a vector lacks is 0 or `nil`. A vector is cut at its maximum size. Keywords are saved as their names.
+What a new item of a vector lacks is 0 or `nil`. A vector is cut at the maximum size. Keywords are saved as their names.
 New text that `from-json` reads is kept until the game ends, so read a save when the game starts, not in each frame.
 
 ## State
@@ -147,10 +147,10 @@ For the state of a widget, name the C struct:
   `map-indexed` `filter` `filterv` `remove` `some` `every?` `not-any?` `empty?`
   `contains?` `repeat` `rand-nth` `seq` `vec`
 - **Maps:** `assoc` `assoc-in` `update` `update-in` `get-in` `merge` `dissoc` `select-keys`
-- **Text:** `str` `format` `subs` `name` `count`, and from `clojure.string`: `join`
+- **Text:** `str` `format` `subs` `name` `count`. From `clojure.string`: `join`
   `upper-case` `lower-case` `trim` `blank?` `includes?` `starts-with?` `ends-with?`
 - **Numbers:** arithmetic, comparisons, `=` on anything, `compare`, `rand` `rand-int`,
-  `bit-and` and the like, and `Math/sin` `cos` `tan` `atan2` `sqrt` `pow` `floor` `ceil`
+  `bit-and` and the like. Also `Math/sin` `cos` `tan` `atan2` `sqrt` `pow` `floor` `ceil`
   `round` `PI`
 
 Functions need no type hints, except the return type of a function that calls
@@ -164,10 +164,10 @@ There is no garbage collector, so:
   type. Maps have fixed keys.
 - Each `swap!` copies the whole map. Keep big vectors in atoms of their own.
 - Text from `str` and `format` lives for one frame, so an atom cannot hold such
-  text. Store the parts, and build the text in `app`.
+  text. Store the parts and build the text in `app`.
 - `recur` cannot make a vector of a fixed size shorter. Start with a vector that can
-  change its size: `(loop [xs (into [] [1 2 3])] ... (recur (rest xs)))`.
-- Each function is a type of its own, so an atom, a vector or both sides of an `if`
+  change size: `(loop [xs (into [] [1 2 3])] ... (recur (rest xs)))`.
+- Each function is a separate type, so an atom, a vector or both sides of an `if`
   cannot mix two functions. A keyword held in a local cannot be called: use `#(:x %)`.
 - `apply` with a function of your own needs a vector of a fixed size, not one that grows.
 - There is no lazy sequence or REPL. `map`, `filter`, `take` and `sort` give
@@ -178,30 +178,31 @@ There is no garbage collector, so:
 
 Some results differ too:
 
-- `and` and `or` return one of their values for text and pointers, and true or
-  false for anything else. So does `some`: true or false, not the value.
+- `and` and `or` return one of their values for text and pointers. For anything
+  else, they return true or false. So does `some`: true or false, not the value.
 - `when` without a match has no value around a number or a map, as C has no nil
   for those.
-- Whole numbers have 32 bits, and floats too. `str` shows 6 digits of a float, and `60.0`
-  as `60`. `(= 1 1.0)` is true.
-- Text is counted in bytes, and only a-z change case.
+- Whole numbers and floats have 32 bits. `str` shows 6 digits of a float and shows
+  `60.0` as `60`. `(= 1 1.0)` is true.
+- Text is counted in bytes. Only a-z change case.
 - `(/ 1 2)` is `0.5`, because there are no ratios.
-- A number as a condition is an error. In Clojure `0` is true, and in C false.
+- A number as a condition is an error. In Clojure `0` is true. In C `0` is false.
 - An index outside a vector stops the game with a message, unless `nth` or `get`
   has a default.
 
-The compiler reports these with the file, line and column. It cannot check a
-function with parameters that nothing calls, and says so.
+The compiler reports these with the file, line and column. The compiler cannot
+check a function with parameters that nothing calls. When that happens, the
+compiler says so.
 
 ## Files
 
 - `src/cljpd/headers.clj`: reads the C functions, structs and constants.
-- `src/cljpd/compiler.clj`: a program to a C file. `expr.clj` compiles its forms,
-  `interop.clj` the calls of C functions, and `builtins/` has Clojure's own functions.
+- `src/cljpd/compiler.clj`: a program to a C file. `expr.clj` compiles the forms,
+  `interop.clj` compiles the calls of C functions and `builtins/` has Clojure's own functions.
   Those are built on `emit.clj` (writes C), `types.clj` and `context.clj`.
-- `runtime/`: the main loop, JSON, and helpers for the compiled code.
-- `test/`: runs the same expressions in Clojure and in C and compares the
-  answers, and plays the examples with
+- `runtime/`: the main loop, JSON and helpers for the compiled code.
+- `test/`: runs the same expressions in Clojure and in C, then compares the
+  answers. The tests also play the examples with
   [pdui_test](vendor/pdui/docs/testing.md).
 
 ## License

@@ -34,7 +34,7 @@
         _ (when-not (t/fn-type? (:t self)) (fail "needs a function, got " (t/type-name (:t self))))
         plain? (t/plain-fn? (:t self))
         _ (when (and later (not plain?))
-            (fail "the Playdate calls this function in a later frame, when the values that it holds are gone: use an atom"))
+            (fail "the Playdate calls this function in a later frame, when the values the function holds are gone: use an atom"))
         result (expr/call-from-c (if plain? self (place "(*env)" (:t self)))
                                  (for [{:keys [c type role]} params :when (not (headers/not-arguments role))]
                                    {:c c :t type})

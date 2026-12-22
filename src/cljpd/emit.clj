@@ -112,7 +112,7 @@
     (= want "void") (str "(void)(" c ")")
     (and (= want "tmp") (= t "str")) c
     (and (= want "str") (= t "tmp"))
-    (fail "text made with str lives for one frame, so it cannot be stored. Store the parts instead")
+    (fail "text made with str lives for one frame, so the text cannot be stored. Store the parts instead")
     (and (= want "float") (= t "int")) (str "(float)(" c ")")
     (and (= want "int") (= t "float")) (fail "needs a whole number, got a float: use (int ...)")
     (and (= want "int") (= t "bool")) c

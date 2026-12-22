@@ -36,7 +36,7 @@
 (defn- require! [libs]
   (doseq [lib libs, :let [[lib & {:keys [as]}] (if (symbol? lib) [lib] lib)]]
     (when (not= 'clojure.string lib)
-      (fail "cannot require " lib ": a program is one file, and may only require clojure.string"))
+      (fail "cannot require " lib ": a program is one file and may only require clojure.string"))
     (when as (swap! *state* assoc-in [:aliases (str as)] (str lib)))))
 
 (defn- without-doc [args]
@@ -73,7 +73,7 @@
       (ex (list sym) {} nil))
     (doseq [sym (remove called (keys functions))]
       (binding [*out* *err*]
-        (println (str file ": nothing calls " sym ", so it was not checked"))))
+        (println (str file ": nothing calls " sym ", so " sym " was not checked"))))
     c))
 
 (defn- c-file [file app]

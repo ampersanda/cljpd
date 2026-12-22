@@ -72,7 +72,7 @@
       value value
       call (plain-fn (t/fn-type (plain sym) nil))
       (and a (= want (str (:t a) "*"))) {:c (str "&" (:c a)) :t want}
-      a (fail sym " is an atom: read it with @" sym)
+      a (fail sym " is an atom: read the value with @" sym)
       :else (fail "there is no " sym))))
 
 ;; ---------------------------------------------------------------------------
@@ -144,7 +144,7 @@
                               (let [[more env] (name-place p whole env)] [(str code more) env]))
                             ["" env] (map vector patterns places))
         result (binding [*recur* {:label label :locals places :used used}] (body forms env want))]
-    (when (= "recur" (:t result)) (fail "this never ends: recur is all that it does"))
+    (when (= "recur" (:t result)) (fail "this never ends: the loop only calls recur"))
     [(str (when @used (str label ":; ")) parts) result]))
 
 ;; ---------------------------------------------------------------------------
@@ -236,7 +236,7 @@
         call (fn [self]
                {:c (str c "(" (str/join ", " (concat (when self [(str "&" (:c self))]) (map :c values))) ")") :t ret})]
     (when (= ret :unknown)
-      (fail (or (:name f) "this function") " calls itself, so it needs its type: (defn ^int " (or (:name f) "f") " ...)"))
+      (fail (or (:name f) "this function") " calls itself, so the function needs a return type: (defn ^int " (or (:name f) "f") " ...)"))
     (cond
       (t/plain-fn? self-t) (call nil)
       (:place self) (call self)

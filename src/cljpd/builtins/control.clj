@@ -80,7 +80,7 @@
          :else {:c (str "(" (str/join join (map emit/truth values)) ")") :t "bool"})))))
 
 (defn- compile-case [value & clauses]
-  (when (even? (count clauses)) (fail "case needs a value for when nothing matches, as its last form"))
+  (when (even? (count clauses)) (fail "case needs a value for when nothing matches, as the last form"))
   (let [v (gensym "case")]
     `(let [~v ~value]
        ~(reduce (fn [else [test then]]
