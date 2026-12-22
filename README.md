@@ -16,7 +16,7 @@ to pdui what ClojureDart is to Flutter, but much smaller and still a prototype.
 ```
 
 `app` runs each frame and returns the widget to show. The d-pad moves the focus.
-A presses the focused button.
+The A button presses the focused button.
 
 ## Run
 
@@ -123,7 +123,7 @@ hints, so the code stays valid Clojure:
 (swap! game update :enemies (fn [es] (filterv #(< (:y %) 240) es)))
 ```
 
-`:of` is an example of an item, for a vector that starts empty. Adding to a full
+`:of` is an example of an item for a vector that starts empty. Adding to a full
 vector stops the game with a message, so check `count` first.
 
 For the state of a widget, name the C struct:
@@ -184,7 +184,7 @@ Some results differ too:
   for those.
 - Whole numbers and floats have 32 bits. `str` shows 6 digits of a float and shows
   `60.0` as `60`. `(= 1 1.0)` is true.
-- Text is counted in bytes. Only a-z change case.
+- Text is counted in bytes. Only the letters a-z change case.
 - `(/ 1 2)` is `0.5`, because there are no ratios.
 - A number as a condition is an error. In Clojure `0` is true. In C `0` is false.
 - An index outside a vector stops the game with a message, unless `nth` or `get`
@@ -197,8 +197,8 @@ compiler says so.
 ## Files
 
 - `src/cljpd/headers.clj`: reads the C functions, structs and constants.
-- `src/cljpd/compiler.clj`: a program to a C file. `expr.clj` compiles the forms,
-  `interop.clj` compiles the calls of C functions and `builtins/` has Clojure's own functions.
+- `src/cljpd/compiler.clj`: a program to a C file. `expr.clj` compiles the forms.
+  `interop.clj` compiles the calls of C functions. `builtins/` has Clojure's own functions.
   Those are built on `emit.clj` (writes C), `types.clj` and `context.clj`.
 - `runtime/`: the main loop, JSON and helpers for the compiled code.
 - `test/`: runs the same expressions in Clojure and in C, then compares the
